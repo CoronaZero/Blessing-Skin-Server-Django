@@ -253,12 +253,21 @@ def yggdrasil_logs(request):
     action = (request.GET.get("action") or "").strip()
     if action:
         qs = qs.filter(action=action)
+    # 模糊搜索：用户邮箱/昵称 或 角色名（与日志页展示列一致）
+    q = (request.GET.get("q") or "").strip()
+    if q:
+        qs = qs.filter(
+            Q(user__email__icontains=q)
+            | Q(user__nickname__icontains=q)
+            | Q(player__name__icontains=q)
+        )
     paginator = Paginator(qs, 20)
     page = paginator.get_page(request.GET.get("page", 1))
     ctx = _panel_ctx(request, "yggdrasil_logs")
     ctx.update({
         "page_obj": page,
         "action": action,
+        "q": q,
         "action_labels": LOG_ACTION_LABELS,
     })
     return render(request, "panel/yggdrasil_logs.html", ctx)

@@ -285,6 +285,49 @@ class TestP2PanelYggLogPage:
         assert "srv-x" in html
         assert "BYE-MARKER" not in html
 
+    def test_filter_by_user_or_player(self, client, db):
+        """q 搜索：按用户邮箱/昵称或角色名模糊过滤日志行。"""
+        from players.models import Player
+        from yggdrasil.models import YggdrasilLog
+
+        alice = User.objects.create_user(
+            email="alice@x.com", nickname="爱丽丝", password="password8", score=0
+        )
+        YggdrasilLog.objects.create(
+            action="authenticate", user=alice, parameters="ALICE-ROW"
+        )
+        player = Player.objects.create(uid=alice, name="SteveHero")
+        YggdrasilLog.objects.create(
+            action="join", player=player, parameters="PLAYER-ROW"
+        )
+        YggdrasilLog.objects.create(action="signout", parameters="OTHER-ROW")
+
+        c = self._super_client(client)
+        # 邮箱命中
+        html = c.get("/admin/yggdrasil/logs?q=alice@x").content.decode()
+        assert "ALICE-ROW" in html and "OTHER-ROW" not in html
+        # 昵称命中（中文模糊）
+        html = c.get("/admin/yggdrasil/logs?q=爱丽").content.decode()
+        assert "ALICE-ROW" in html and "OTHER-ROW" not in html
+        # 角色名命中
+        html = c.get("/admin/yggdrasil/logs?q=SteveHero").content.decode()
+        assert "PLAYER-ROW" in html and "OTHER-ROW" not in html
+        # 无命中返回空表
+        html = c.get("/admin/yggdrasil/logs?q=不存在的人").content.decode()
+        assert "ALICE-ROW" not in html and "PLAYER-ROW" not in html
+
+    def test_search_box_layout_inline(self, client, db):
+        """UI 契约：筛选表单内全部控件 w-auto，同行展示不再换行挤排版。
+
+        真实事故：form-select/form-control 默认 width:100%，flex 容器里
+        把筛选按钮挤到下一行，右上角排版错位。
+        """
+        c = self._super_client(client)
+        html = c.get("/admin/yggdrasil/logs").content.decode()
+        assert 'name="q"' in html
+        assert 'form-select w-auto' in html
+        assert 'form-control w-auto' in html
+
     def test_params_column_mobile_friendly(self, client, db):
         """参数列手机适配契约：短截断预览 + 完整内容折叠 + 无写死像素宽。
 
