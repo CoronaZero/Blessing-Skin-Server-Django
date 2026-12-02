@@ -63,6 +63,22 @@ class TestStaticPreviewEndpoint:
         assert "max-age=31536000" in cc and "immutable" in cc
         assert resp["Content-Type"].startswith("image/")
 
+    def test_anonymous_public_texture_cached(self, client):
+        """免登录可访问：CDN 回源不带 Cookie，login_required 会让长缓存失效。
+
+        该端点只服务公开纹理（与 /textures/{hash} 同为公开内容），
+        故不挂会话校验；响应与 Cookie 无关，CDN 可按 URL 直接缓存。
+        """
+        owner = User.objects.create_user(
+            email="anon-o@x.com", nickname="anon-o", password="password8"
+        )
+        t = _make_texture(owner)
+        resp = client.get(f"/preview/{t.tid}-{t.hash[:8]}-h150.png")
+        assert resp.status_code == 200
+        cc = resp["Cache-Control"]
+        assert "max-age=31536000" in cc and "immutable" in cc
+        assert "Cookie" not in (resp.get("Vary") or "")
+
     def test_hash_mismatch_404(self, viewer):
         """hash8 指纹不符（皮肤已更换后访问旧 URL）→ 404，防 CDN 旧 URL 污染。"""
         owner = User.objects.create_user(

@@ -580,15 +580,18 @@ def preview_texture(request, tid: int):
     return resp
 
 
-@login_required
 @require_GET
 def preview_texture_static(request, tid: int, hash8: str, height: int):
     """伪静态指纹预览：/preview/{tid}-{hash8}-h{height}.png。
 
-    面向 CDN 的长缓存端点（皮肤库卡片图）：URL 内嵌内容指纹，
+    面向 CDN 的长缓存端点（皮肤库/衣柜卡片图）：URL 内嵌内容指纹，
     换皮后 hash 变即换 URL，故可安全发 max-age=1 年 + immutable。
     仅服务公开纹理——CDN 节点不应缓存非公开内容；hash8 不匹配
     （旧 URL 访问新内容）一律 404，防 CDN 旧 URL 污染。
+
+    **不要求登录**：CDN 回源请求不带会话 Cookie，若走 login_required
+    会得到 302 跳登录页，长缓存等同失效；且响应只含公开纹理的渲染图
+    （与 /textures/{hash} 同为公开内容），无需鉴权，故此处不挂会话。
     """
     texture = Texture.objects.filter(tid=tid, public=True).first()
     if texture is None or not texture.hash.startswith(hash8):
