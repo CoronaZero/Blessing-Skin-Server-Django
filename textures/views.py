@@ -661,6 +661,8 @@ def closet_list(request):
             "name": item.item_name or item.texture.name,
             "type": item.texture.type,
             "hash": item.texture.hash,
+            # 公开与否决定前端预览走伪静态（CDN 长缓存）还是鉴权端点
+            "public": item.texture.public,
             "added_at": item.added_at.isoformat(),
         }
         for item in items

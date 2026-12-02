@@ -286,6 +286,29 @@ class TestCloset:
         item.refresh_from_db()
         assert item.item_name == "新名"
 
+    def test_list_payload_matches_static_preview_contract(self, client_logged, user, texture):
+        """衣柜 JSON 须带 hash/public，供前端拼伪静态预览 URL（与皮肤库同口径）。
+
+        契约两侧：后端字段 + user_closet.js 的 URL 拼接方式。
+        """
+        from pathlib import Path as _P
+
+        from textures.models import ClosetItem
+
+        ClosetItem.objects.create(owner=user, texture=texture)
+        resp = client_logged.get(
+            "/user/closet", headers={"X-Requested-With": "XMLHttpRequest"}
+        )
+        item = resp.json()["data"][0]
+        assert item["hash"] == texture.hash
+        assert item["public"] is True
+
+        js = _P("static/js/user_closet.js").read_text(encoding="utf-8")
+        # 公开 → 伪静态指纹端点；私密 → 鉴权端点回落
+        assert '"-h150.png"' in js
+        assert "item.public" in js
+        assert '"/preview/" + item.tid + "?height=150"' in js
+
     def test_remove_from_closet(self, client_logged, user, texture):
         from textures.models import ClosetItem
 
