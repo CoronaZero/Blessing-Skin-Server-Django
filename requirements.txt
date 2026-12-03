@@ -1,5 +1,5 @@
 # 运行时直接依赖（精确锁定；传递依赖由 pip 解析）
-Django==5.2.19
+Django==5.2.20
 django-oauth-toolkit==3.4.1
 django-storages==1.14.6
 gunicorn==27.0.0
