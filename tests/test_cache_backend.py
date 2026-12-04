@@ -72,6 +72,20 @@ class TestDeploymentContracts:
         for line in code_lines:
             assert "locmem" not in line.lower(), f"内存后端混入配置：{line}"
 
+    def test_redis_dependency_locked(self):
+        """REDIS_URL 可用时 Django 内置 RedisCache 需要 redis-py。
+
+        真实事故（2026-12）：生产设 REDIS_URL 后首个走缓存的请求
+        ModuleNotFoundError（启动链惰性、createcachetable 跳过，部署
+        环境无 redis 包而启动命令不装它）。锁定 requirements.txt 必含 redis。
+        """
+        reqs = Path("requirements.txt").read_text(encoding="utf-8")
+        assert "redis==" in reqs, "requirements.txt 缺少 redis 依赖锁定"
+
+    def test_redis_package_importable(self):
+        """redis-py 可导入冒烟：CI 装依赖后此处拦截「锁了但装不上」。"""
+        import redis  # noqa: F401
+
     def test_probe_script_in_sync_with_state_module(self):
         """probe 脚本引用的接口与 oauth_bridge.state 保持一致（防漂移）。"""
         probe = Path(__file__).with_name("cache_worker_probe.py")

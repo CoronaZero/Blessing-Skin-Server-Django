@@ -77,7 +77,7 @@ python manage.py runserver
 | `DB_CONNECTION` | `sqlite` | `sqlite` / `mysql` / `pgsql` |
 | `DB_HOST` / `DB_PORT` | 127.0.0.1 + 端口 | 数据库地址 |
 | `DB_DATABASE` / `DB_USERNAME` / `DB_PASSWORD` | — | 库名与凭据 |
-| `REDIS_URL` | 空（用数据库 cache） | 进程外共享缓存（多 worker 部署必需）。缺省回落 DatabaseCache（`django_cache_table`，启动命令中的 `createcachetable` 建表）；配置如 `redis://127.0.0.1:6379/0` |
+| `REDIS_URL` | 空（用数据库 cache） | 进程外共享缓存（多 worker 部署必需）。缺省回落 DatabaseCache（`django_cache_table`，启动命令中的 `createcachetable` 建表）；配置如 `redis://127.0.0.1:6379/0`，带密码：`redis://:密码@127.0.0.1:6379/0`（密码特殊字符需 URL 编码） |
 | `TIME_ZONE` | `UTC` | 显示时区（IANA 名，如 `Asia/Shanghai`）；仅影响页面时间显示，数据库恒存 UTC |
 | `COOKIE_SECURE` | `false` | HTTPS 部署建议置 1（Session/CSRF Cookie 仅加密传输） |
 | `CLIENT_IP_PROXY_DEPTH` | `1` | 可信代理层数；前置 CDN 时设 2（详见 agent.md 坑 12，宁少勿多） |
