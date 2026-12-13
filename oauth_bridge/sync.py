@@ -17,7 +17,7 @@ from django.utils import timezone
 from . import httpclient
 from .models import MojangBinding
 
-TEXTURE_CDN = "http://textures.minecraft.net/texture/"
+TEXTURE_CDN = "https://textures.minecraft.net/texture/"
 MAX_TEXTURE_BYTES = 8 * 1024 * 1024  # 与站外导入一致的体积上限
 _MOJANG_HASH = re.compile(r"^[0-9a-f]{20,64}$")
 _PNG_HEAD = b"\x89PNG\r\n\x1a\n"
@@ -56,21 +56,35 @@ def parse_mojang_textures(profile: dict) -> dict:
 
 
 def _download_texture(mojang_hash: str) -> bytes | None:
-    """拉取单个正版纹理（体积预检 + PNG 头校验；失败返回 None）。"""
+    """经 HTTPS 流式拉取纹理；超过 8MiB 立即断开，失败返回 None。"""
     url = TEXTURE_CDN + mojang_hash
+    resp = None
     try:
-        resp = httpclient.outbound_get(url, timeout=15)
-    except Exception:  # noqa: BLE001
+        resp = httpclient.outbound_get(url, timeout=15, stream=True)
+        if resp.status_code != 200:
+            return None
+        declared = resp.headers.get("Content-Length")
+        if declared and declared.isdigit() and int(declared) > MAX_TEXTURE_BYTES:
+            return None
+
+        chunks = []
+        total = 0
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > MAX_TEXTURE_BYTES:
+                return None
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data.startswith(_PNG_HEAD):
+            return None
+        return data
+    except Exception:  # noqa: BLE001 - 同步失败不阻塞绑定/透传
         return None
-    if resp.status_code != 200:
-        return None
-    try:
-        data = resp.content
-    except Exception:  # noqa: BLE001
-        return None
-    if len(data) > MAX_TEXTURE_BYTES or not data.startswith(_PNG_HEAD):
-        return None
-    return data
+    finally:
+        if resp is not None:
+            resp.close()
 
 
 def sync_binding_textures(binding: MojangBinding, profile: dict) -> bool:

@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from django.core.files.storage import FileSystemStorage
 
 from accounts.models import User
-from oauth_bridge import httpclient
+from oauth_bridge import httpclient, sync
 from oauth_bridge.models import MojangBinding
 from options.models import Option
 
@@ -19,7 +19,7 @@ pytestmark = pytest.mark.django_db
 
 HAS_JOINED = "/api/yggdrasil/sessionserver/session/minecraft/hasJoined"
 MOJANG_URL = "https://sessionserver.mojang.com/session/minecraft/hasJoined"
-TEXTURE_CDN = "http://textures.minecraft.net/texture/"
+TEXTURE_CDN = "https://textures.minecraft.net/texture/"
 
 PNG = (b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)  # 头合法的最小占位
 
@@ -68,16 +68,27 @@ def mojang_profile(mc_uuid, mc_name, skin_hash=None, cape_hash=None):
 
 
 class FakeResp:
-    def __init__(self, payload, status=200):
+    def __init__(self, payload, status=200, content=None):
         self._payload = payload
+        self._content = PNG if content is None else content
         self.status_code = status
+        self.headers = {}
+        self.content_accessed = False
+        self.closed = False
 
     def json(self):
         return self._payload
 
     @property
     def content(self):
-        return PNG
+        self.content_accessed = True
+        return self._content
+
+    def iter_content(self, chunk_size=65536):
+        yield self._content
+
+    def close(self):
+        self.closed = True
 
 
 @pytest.fixture(autouse=True)
@@ -106,7 +117,7 @@ def binding(user):
 
 
 def patch_upstream(monkeypatch, *, profile=None, status=200, error=None, calls=None):
-    def fake_get(url, *, params=None, timeout=None, headers=None):
+    def fake_get(url, *, params=None, timeout=None, headers=None, stream=False):
         if calls is not None:
             calls.append({"url": url, "params": params, "timeout": timeout})
         if error is not None:
@@ -121,6 +132,35 @@ def has_joined(client, username="Notch", server_id="srv-1", ip=None):
     if ip:
         params["ip"] = ip
     return client.get(HAS_JOINED, params)
+
+
+# ---- 纹理下载传输安全 ----
+
+
+class TestTextureDownload:
+    def test_https_streaming_download(self, monkeypatch):
+        calls = {}
+        response = FakeResp({})
+
+        def fake_get(url, *, timeout=None, stream=False):
+            calls.update(url=url, timeout=timeout, stream=stream)
+            return response
+
+        monkeypatch.setattr(httpclient, "outbound_get", fake_get)
+        assert sync._download_texture("ab" * 32) == PNG
+        assert calls["url"] == f"https://textures.minecraft.net/texture/{'ab' * 32}"
+        assert calls["stream"] is True
+        assert response.closed
+
+    def test_oversize_stream_rejected_without_buffering_content(self, monkeypatch):
+        response = FakeResp({}, content=b"x" * (sync.MAX_TEXTURE_BYTES + 1))
+        monkeypatch.setattr(
+            httpclient, "outbound_get", lambda *args, **kwargs: response
+        )
+
+        assert sync._download_texture("cd" * 32) is None
+        assert not response.content_accessed
+        assert response.closed
 
 
 # ---- 开关与拒绝路径 ----

@@ -52,13 +52,13 @@ def _merged_headers(headers: dict | None) -> dict:
 
 
 def outbound_get(url, *, params=None, timeout=DEFAULT_TIMEOUT, headers=None,
-                 retries=DEFAULT_RETRIES):
+                 retries=DEFAULT_RETRIES, stream=False):
     last_exc: Exception | None = None
     for _attempt in range(max(1, retries)):
         try:
             return _session.get(
                 url, params=params, headers=_merged_headers(headers),
-                timeout=timeout, proxies=_proxies(),
+                timeout=timeout, proxies=_proxies(), stream=stream,
             )
         except requests.RequestException as exc:  # 网络级失败才重试
             last_exc = exc

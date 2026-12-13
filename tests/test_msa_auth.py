@@ -389,7 +389,7 @@ class TestOutboundHeaders:
                 return {"ok": True}
 
         def fake_get(url, *, params=None, headers=None, timeout=None,
-                     proxies=None):
+                     proxies=None, stream=False):
             calls.append(1)
             if len(calls) == 1:
                 raise requests.RequestException("timeout")
@@ -399,6 +399,18 @@ class TestOutboundHeaders:
         resp = httpclient.outbound_get("https://x.test", retries=2)
         assert resp.json() == {"ok": True}
         assert len(calls) == 2
+
+    def test_stream_flag_forwarded(self, monkeypatch):
+        captured = {}
+
+        def fake_get(url, *, params=None, headers=None, timeout=None,
+                     proxies=None, stream=False):
+            captured["stream"] = stream
+            return object()
+
+        monkeypatch.setattr(httpclient._session, "get", fake_get)
+        httpclient.outbound_get("https://x.test", stream=True)
+        assert captured["stream"] is True
 
     def test_retry_exhausted_raises(self, monkeypatch):
         import requests
