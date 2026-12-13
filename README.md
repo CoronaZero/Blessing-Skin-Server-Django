@@ -16,7 +16,7 @@ Blessing Skin Server 的 **Django 重写版**：一个 Minecraft 皮肤站，让
 | Microsoft 账号 | Azure AD v2 OAuth 登录/注册（按 sub 绑定防接管）；**正版角色绑定**（Xbox/XSTS 链路验证，只读角色）；**正版验证透传**（绑定过的玩家可用正版客户端进入指向本站的 authlib-injector 服务器，上游确认后放行） |
 | 好友系统 | `/api/yggdrasil/minecraftservices/*` 全套端点：好友申请状态机、在线状态、ETag/304、429 限频（对照原版 authlib 10.0.77） |
 | 密码兼容 | PHP 原版全部 10 种哈希算法可校验（MD5/SHA 系裸散列、`$2y$` bcrypt、Argon2），登录自动升级 Argon2 |
-| 皮肤库 | 上传（PNG 校验/尺寸/比例/重编码消毒）、搜索分类排序分页、hash 去重、积分计费；2D 预览伪静态指纹端点（CDN 一年 immutable 缓存） |
+| 皮肤库 | 上传（PNG 校验/尺寸/比例/重编码消毒）、搜索分类排序分页、hash 去重、积分计费；2D 预览伪静态指纹端点（规范高度 CDN 一年 immutable，其他高度短缓存） |
 | 渲染 | 2D 头像五种尺寸实时渲染；3D 实时预览（skinview3d 本地托管，四态动作控制条；详情页/上传页/角色管理页全覆盖） |
 | Yggdrasil | authenticate / refresh / validate / invalidate / signout / join / hasJoined / Profile 查询 / 材质上传（RSA 签名），authlib-injector 全规范；用户中心内置「拖拽添加启动器」卡片 |
 | 用户中心 | 角色管理（四档命名规则）、衣柜、通知（分页/删除/批量已读）、签到（范围随机积分/零点重置可选）、举报、资料修改 |

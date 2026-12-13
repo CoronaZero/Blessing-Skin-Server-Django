@@ -545,6 +545,11 @@ def player_profile_json(request, player_name: str):
 
 # ---- 皮肤立绘预览（对照原版 /preview/{tid}，3D 投影渲染 + 缓存）----
 
+# 规范高度可长期缓存；其他高度仍精确渲染，但只能短缓存，限制匿名变体放大。
+_PREVIEW_LONG_CACHE_HEIGHTS = frozenset({64, 100, 128, 150, 200, 250, 256, 300, 512, 1024})
+_PREVIEW_SHORT_CACHE_SECONDS = 60
+_PREVIEW_LONG_CACHE_SECONDS = 3600 * 24 * 365
+
 
 @login_required
 @require_GET
@@ -607,7 +612,10 @@ def preview_texture_static(request, tid: int, hash8: str, height: int):
     if image_bytes is None:
         return HttpResponse(status=404)
     resp = HttpResponse(image_bytes, content_type=f"image/{fmt.lower()}")
-    resp["Cache-Control"] = "public, max-age=31536000, immutable"
+    if height in _PREVIEW_LONG_CACHE_HEIGHTS:
+        resp["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
+        resp["Cache-Control"] = f"public, max-age={_PREVIEW_SHORT_CACHE_SECONDS}"
     return resp
 
 
@@ -644,7 +652,9 @@ def _render_preview_cached(texture, height: int, use_png: bool):
             persist = (Option.objects.get_value("enable_preview_cache") or "0") in ("1", "true")
         except Exception:  # noqa: BLE001 - options 表未就绪时短缓存
             persist = False
-        cache.set(cache_key, cached, 3600 * 24 * 365 if persist else 60)
+        long_lived = persist and height in _PREVIEW_LONG_CACHE_HEIGHTS
+        timeout = _PREVIEW_LONG_CACHE_SECONDS if long_lived else _PREVIEW_SHORT_CACHE_SECONDS
+        cache.set(cache_key, cached, timeout)
     return cached
 
 

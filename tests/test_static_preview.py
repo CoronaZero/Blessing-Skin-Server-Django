@@ -1,12 +1,15 @@
 """皮肤库 2D 预览伪静态端点测试（CDN 长缓存）。"""
 
 import io
+from unittest.mock import patch
 
 import pytest
+from django.core.cache import cache
 from django.core.files.storage import FileSystemStorage
 from PIL import Image
 
 from accounts.models import User
+from options.models import Option
 from textures.models import Texture
 
 pytestmark = pytest.mark.django_db
@@ -78,6 +81,27 @@ class TestStaticPreviewEndpoint:
         cc = resp["Cache-Control"]
         assert "max-age=31536000" in cc and "immutable" in cc
         assert "Cookie" not in (resp.get("Vary") or "")
+
+    def test_only_canonical_heights_use_long_lived_caches(self, client):
+        """任意高度仍可渲染，但只有规范高度能占据一年期缓存。"""
+        owner = User.objects.create_user(
+            email="cache-o@x.com", nickname="cache-o", password="password8"
+        )
+        t = _make_texture(owner)
+        Option.objects.set("enable_preview_cache", "1")
+
+        with patch("django.core.cache.cache.set", wraps=cache.set) as cache_set:
+            canonical = client.get(f"/preview/{t.tid}-{t.hash[:8]}-h150.png")
+            unusual = client.get(f"/preview/{t.tid}-{t.hash[:8]}-h151.png")
+
+        assert canonical.status_code == unusual.status_code == 200
+        assert canonical["Cache-Control"] == "public, max-age=31536000, immutable"
+        assert unusual["Cache-Control"] == "public, max-age=60"
+        preview_writes = [
+            call for call in cache_set.call_args_list
+            if str(call.args[0]).startswith("preview:")
+        ]
+        assert [call.args[2] for call in preview_writes] == [31536000, 60]
 
     def test_hash_mismatch_404(self, viewer):
         """hash8 指纹不符（皮肤已更换后访问旧 URL）→ 404，防 CDN 旧 URL 污染。"""
