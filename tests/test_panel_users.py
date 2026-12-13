@@ -32,6 +32,25 @@ class TestResetPassword:
         target.refresh_from_db()
         assert target.verify_password("brand-new-pass")
 
+    def test_reset_revokes_only_target_yggdrasil_tokens(self, admin_client, target):
+        from yggdrasil.models import YggdrasilToken
+
+        target_token = YggdrasilToken.objects.create(
+            owner=target, client_token="target", access_token="target-access"
+        )
+        actor_token = YggdrasilToken.objects.create(
+            owner=User.objects.get(email="ad@x.com"),
+            client_token="actor",
+            access_token="actor-access",
+        )
+        resp = admin_client.post(
+            f"/admin/users/{target.uid}/action",
+            {"action": "reset_password", "password": "brand-new-pass"},
+        )
+        assert resp.json()["code"] == 0
+        assert not YggdrasilToken.objects.filter(pk=target_token.pk).exists()
+        assert YggdrasilToken.objects.filter(pk=actor_token.pk).exists()
+
     def test_weak_password_rejected(self, admin_client, target):
         resp = admin_client.post(
             f"/admin/users/{target.uid}/action",

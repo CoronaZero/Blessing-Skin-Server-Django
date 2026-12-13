@@ -358,6 +358,9 @@ def reset_submit(request):
 
     user.set_password(password)
     user.save(update_fields=["password"])
+    from yggdrasil.tokens import revoke_all_tokens
+
+    revoke_all_tokens(user)
     # 密码重置后吊销当前会话（安全修复：改密后全端下线）
     request.session.flush()
     return json_response("密码已重置", SUCCESS)
@@ -532,9 +535,9 @@ def profile_submit(request):
 
         update_session_auth_hash(request, user)
         # Yggdrasil 令牌全撤销（对照原版改密吊销语义）
-        from yggdrasil.models import YggdrasilToken
+        from yggdrasil.tokens import revoke_all_tokens
 
-        YggdrasilToken.objects.filter(owner=user).delete()
+        revoke_all_tokens(user)
 
         from notifications.services import notify
 

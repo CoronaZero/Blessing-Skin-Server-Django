@@ -120,6 +120,11 @@ class TestProfile:
         assert resp.json()["code"] == 1
 
     def test_change_password_success(self, client_logged, user):
+        from yggdrasil.models import YggdrasilToken
+
+        old_token = YggdrasilToken.objects.create(
+            owner=user, client_token="legacy", access_token="profile-change-access"
+        )
         resp = client_logged.post("/user/profile", {
             "action": "password",
             "current_password": "password8",
@@ -128,6 +133,7 @@ class TestProfile:
         assert resp.json()["code"] == 0
         user.refresh_from_db()
         assert user.verify_password("newpassword9")
+        assert not YggdrasilToken.objects.filter(pk=old_token.pk).exists()
         # 改密安全提醒通知
         from notifications.models import Notification
 

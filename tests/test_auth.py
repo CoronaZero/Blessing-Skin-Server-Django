@@ -295,6 +295,35 @@ class TestForgotReset:
         )
         assert second.json()["code"] == 1  # 已失效
 
+    def test_reset_revokes_yggdrasil_tokens(self, client, existing_user):
+        """找回密码后旧启动器令牌不得继续 refresh。"""
+        from yggdrasil.models import YggdrasilToken
+
+        old_token = YggdrasilToken.objects.create(
+            owner=existing_user,
+            client_token="legacy-client",
+            access_token="legacy-reset-access",
+        )
+        reset = PasswordReset.issue(existing_user)
+        resp = client.post("/auth/reset", {
+            "uid": existing_user.uid,
+            "token": reset.token,
+            "password": "new-password-8",
+            "password_confirmation": "new-password-8",
+        })
+        assert resp.json()["code"] == 0
+        assert not YggdrasilToken.objects.filter(pk=old_token.pk).exists()
+
+        refreshed = client.post(
+            "/api/yggdrasil/authserver/refresh",
+            data=json.dumps({
+                "accessToken": "legacy-reset-access",
+                "clientToken": "legacy-client",
+            }),
+            content_type="application/json",
+        )
+        assert refreshed.status_code == 403
+
     def test_reset_token_stored_hashed(self, client, existing_user):
         """DB 中 token 以哈希存储（泄露 DB 无法直接构造链接）。"""
         client.post("/auth/forgot", {"email": "steve@x.com"})

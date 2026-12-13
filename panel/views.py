@@ -118,6 +118,9 @@ def user_action(request, uid: int):
             return json_response("新密码须 8-32 位", FAILURE)
         target.set_password(new_pwd)
         target.save(update_fields=["password"])
+        from yggdrasil.tokens import revoke_all_tokens
+
+        revoke_all_tokens(target)
         return json_response("密码已重置", SUCCESS)
     if action == "verify":
         target.verified = True

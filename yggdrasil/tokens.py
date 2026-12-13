@@ -61,6 +61,13 @@ def decode_access_token(token: str) -> dict | None:
         return None
 
 
+def revoke_all_tokens(user) -> None:
+    """撤销用户的全部协议令牌；主动改密与两类重置流程共用。"""
+    from .models import YggdrasilToken
+
+    YggdrasilToken.objects.filter(owner=user).delete()
+
+
 def user_uuid_from_email(email: str) -> str:
     """用户 UUID：uuid5(DNS namespace, email)，对照原版。"""
     import uuid
