@@ -20,11 +20,13 @@ from options.models import Option
 from players.models import Player
 
 from .middleware import (
+    RequestBodyTooLarge,
     check_body_size,
     check_content_type,
     client_ip,
     error_response,
     get_bearer_user,
+    parse_multipart_with_limit,
     throttle_by_ip,
 )
 from .models import YggdrasilLog, YggdrasilToken
@@ -470,6 +472,8 @@ def refresh(request):
 def validate(request):
     if ctype_err := check_content_type(request):
         return ctype_err
+    if err := check_body_size(request):
+        return err
     payload = _body(request)
     access_token = payload.get("accessToken") or ""
     client_token = payload.get("clientToken")
@@ -490,6 +494,8 @@ def validate(request):
 def invalidate(request):
     if ctype_err := check_content_type(request):
         return ctype_err
+    if err := check_body_size(request):
+        return err
     payload = _body(request)
     access_token = payload.get("accessToken") or ""
     deleted, _ = YggdrasilToken.objects.filter(access_token=access_token).delete()
@@ -503,6 +509,8 @@ def invalidate(request):
 def signout(request):
     if ctype_err := check_content_type(request):
         return ctype_err
+    if err := check_body_size(request):
+        return err
     payload = _body(request)
     username = (payload.get("username") or "").strip()
     password = payload.get("password") or ""
@@ -700,6 +708,8 @@ def _sign_textures(value_b64: str) -> str:
 @csrf_exempt
 @require_http_methods(["POST"])
 def search_profiles(request):
+    if err := check_body_size(request):
+        return err
     names = _body(request)
     if not isinstance(names, list):
         return error_response(400, "IllegalArgumentException", "请求体须为角色名数组")
@@ -755,30 +765,19 @@ def upload_texture(request, uuid: str, type_: str):
         _log(request, f"reset_{type_}", user=user, player=player)
         return HttpResponse(status=204)
 
-    # 体积防护：multipart（PUT 时 Django 不解析 FILES，按 Content-Type 判定）
-    # 不走 1MiB 原始 body 上限——否则高清材质会被 413 误杀；
-    # 解析前按 CONTENT_LENGTH 预检（含 8KB 编码开销），文件本体再单查一次
+    # 体积防护：multipart 文件上限 4MiB（另留 8KiB 编码开销），
+    # 裸 body 仍走 YGG_MAX_BODY_BYTES；两者都按实际读取量兜底。
     file_name = ""
     ctype = (request.headers.get("Content-Type") or "").lower()
     is_multipart = "multipart/form-data" in ctype
-    if is_multipart:
-        try:
-            declared = int(request.META.get("CONTENT_LENGTH") or 0)
-        except ValueError:
-            declared = 0
-        if declared > UPLOAD_MAX_FILE_BYTES + 8 * 1024:
-            return error_response(
-                413, "IllegalArgumentException",
-                f"材质文件超过上限（{UPLOAD_MAX_FILE_BYTES // 1024 // 1024}MiB）"
-            )
-    elif not request.FILES.get("file"):
+    if not is_multipart and not request.FILES.get("file"):
         if err := check_body_size(request):
             return err
 
     from textures.storage import texture_storage
     from textures.validation import validate_texture_image
 
-    data = request.body
+    data = b"" if is_multipart else request.body
     texture_type = type_ if type_ == "cape" else "steve"
     model = request.GET.get("model") or request.headers.get("X-Texture-Model") or ""
     # P0-1: multipart/form-data 解析（规范 L729-733：model+file 字段）
@@ -789,18 +788,23 @@ def upload_texture(request, uuid: str, type_: str):
             file_name = getattr(uploaded, "name", "") or ""
             model = request.POST.get("model") or model
         else:
-            # Django 仅自动解析 POST 的 multipart；PUT 手动解析
-            from io import BytesIO as _BytesIO
-
-            from django.http.multipartparser import MultiPartParser
-
-            parser = MultiPartParser(
-                request.META, _BytesIO(request.body),
-                request.upload_handlers, request.encoding,
-            )
-            post, files = parser.parse()
+            # Django 仅自动解析 POST multipart；PUT 直接从原始流解析到临时文件，
+            # 避免 request.body + BytesIO + uploaded.read 的全量重复副本。
+            try:
+                post, files = parse_multipart_with_limit(
+                    request, UPLOAD_MAX_FILE_BYTES + 8 * 1024
+                )
+            except RequestBodyTooLarge:
+                return error_response(
+                    413, "IllegalArgumentException",
+                    f"材质文件超过上限（{UPLOAD_MAX_FILE_BYTES // 1024 // 1024}MiB）"
+                )
             uploaded = files.get("file")
-            data = uploaded.read() if uploaded else b""
+            try:
+                data = uploaded.read() if uploaded else b""
+            finally:
+                if uploaded:
+                    uploaded.close()
             file_name = getattr(uploaded, "name", "") or ""
             model = post.get("model") or model
     if type_ == "skin" and model == "slim":

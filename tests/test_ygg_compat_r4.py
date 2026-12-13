@@ -22,6 +22,22 @@ pytestmark = pytest.mark.django_db
 BASE = "/api/yggdrasil"
 
 
+class _ChunkedStream(io.BytesIO):
+    """模拟无声明长度的分块输入，并记录实际读取量。"""
+
+    def __init__(self, data: bytes, chunk_size: int = 4096):
+        super().__init__(data)
+        self.chunk_size = chunk_size
+        self.bytes_read = 0
+
+    def read(self, size=-1):
+        if size < 0 or size > self.chunk_size:
+            size = self.chunk_size
+        chunk = super().read(size)
+        self.bytes_read += len(chunk)
+        return chunk
+
+
 def png_bytes(size, color=(255, 0, 0, 255)) -> bytes:
     img = Image.new("RGBA", size, color)
     buf = io.BytesIO()
@@ -313,6 +329,57 @@ class TestMultipartUploadSize:
             headers={"Authorization": f"Bearer {tokens['accessToken']}"},
         )
         assert resp.status_code == 413
+
+    def test_multipart_without_content_length_accepted(
+        self, client, db, tmp_path, settings
+    ):
+        """chunked multipart 直接流式解析，不能因声明长度缺失而丢文件。"""
+        from django.core.files.storage import FileSystemStorage
+        from django.test import RequestFactory
+
+        from yggdrasil.views import upload_texture
+
+        settings.TEXTURE_STORAGE_ROOT = str(tmp_path / "chunked")
+        from textures import storage as sm
+
+        sm.texture_storage._storage = FileSystemStorage(
+            location=settings.TEXTURE_STORAGE_ROOT
+        )
+        tokens, uuid_ = self._auth(client)
+        body, ctype = self._multipart(png_bytes((64, 64)))
+        request = RequestFactory().put(
+            f"{BASE}/api/user/profile/{uuid_}/skin",
+            data=body,
+            content_type=ctype,
+            headers={"Authorization": f"Bearer {tokens['accessToken']}"},
+        )
+        request.META.pop("CONTENT_LENGTH")
+        request._stream = _ChunkedStream(body)
+
+        resp = upload_texture(request, uuid_, "skin")
+        assert resp.status_code == 204, resp.content.decode()[:200]
+
+    def test_multipart_actual_size_is_bounded(self, client, db):
+        """伪造小 Content-Length 也不能让 multipart 全量进入内存。"""
+        from django.test import RequestFactory
+
+        from yggdrasil.views import UPLOAD_MAX_FILE_BYTES, upload_texture
+
+        tokens, uuid_ = self._auth(client)
+        body, ctype = self._multipart(b"\x89PNG\r" + b"x" * (5 * 1024 * 1024))
+        request = RequestFactory().put(
+            f"{BASE}/api/user/profile/{uuid_}/skin",
+            data=body,
+            content_type=ctype,
+            headers={"Authorization": f"Bearer {tokens['accessToken']}"},
+        )
+        request.META["CONTENT_LENGTH"] = "1"
+        stream = _ChunkedStream(body)
+        request._stream = stream
+
+        resp = upload_texture(request, uuid_, "skin")
+        assert resp.status_code == 413
+        assert stream.bytes_read == UPLOAD_MAX_FILE_BYTES + 8 * 1024 + 1
 
     def test_raw_body_still_limited(self, client, db):
         """裸 body（非 multipart）仍走 YGG_MAX_BODY_BYTES。"""

@@ -2,10 +2,13 @@
 
 import hashlib
 import json
+from io import BytesIO
 
 from django.conf import settings
 from django.core.cache import cache
+from django.core.files.uploadhandler import TemporaryFileUploadHandler
 from django.http import HttpResponse
+from django.http.multipartparser import MultiPartParser
 
 from config.clientip import get_client_ip
 
@@ -85,17 +88,88 @@ def throttle_by_ip(request, username=None) -> HttpResponse | None:
 MAX_BODY_DEFAULT = 1024 * 1024  # 1 MiB
 
 
+class RequestBodyTooLarge(Exception):
+    """实际读取字节数超过当前端点上限。"""
+
+
+class _BoundedStream:
+    """只暴露 limit + 1 字节，超限时立即中止后续解析。"""
+
+    def __init__(self, stream, limit: int):
+        self.stream = stream
+        self.limit = limit
+        self.bytes_read = 0
+
+    def read(self, size=-1) -> bytes:
+        remaining = self.limit + 1 - self.bytes_read
+        if remaining <= 0:
+            raise RequestBodyTooLarge
+        if size is None or size < 0 or size > remaining:
+            size = remaining
+        chunk = self.stream.read(size)
+        self.bytes_read += len(chunk)
+        if self.bytes_read > self.limit:
+            raise RequestBodyTooLarge
+        return chunk
+
+
+def _declared_length(request) -> int:
+    try:
+        return int(request.META.get("CONTENT_LENGTH") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _read_bounded_body(request, limit: int) -> bytes:
+    """按实际字节数读取并缓存 body，兼容后续 request.body/JSON 解析。"""
+    if hasattr(request, "_body"):
+        if len(request._body) > limit:
+            raise RequestBodyTooLarge
+        return request._body
+    if _declared_length(request) > limit:
+        raise RequestBodyTooLarge
+
+    bounded = _BoundedStream(request, limit)
+    chunks = []
+    while chunk := bounded.read(64 * 1024):
+        chunks.append(chunk)
+    body = b"".join(chunks)
+
+    # 与 Django HttpRequest.body 的缓存约定一致；后续访问不再读取网络流。
+    original_stream = request._stream
+    request._body = body
+    request._stream = BytesIO(body)
+    original_stream.close()
+    return body
+
+
+def parse_multipart_with_limit(request, limit: int):
+    """流式解析 PUT multipart；缺长度时也可解析，实际超限立即终止。"""
+    declared = _declared_length(request)
+    if declared > limit:
+        raise RequestBodyTooLarge
+
+    meta = request.META.copy()
+    if declared <= 0:
+        # MultiPartParser 将 0 视为空请求。这里仅提供非零解析入口，
+        # 真正的上限由 _BoundedStream 按实际字节数强制执行。
+        meta["CONTENT_LENGTH"] = str(limit + 1)
+    parser = MultiPartParser(
+        meta,
+        _BoundedStream(request, limit),
+        [TemporaryFileUploadHandler(request=request)],
+        request.encoding,
+    )
+    return parser.parse()
+
+
 def check_body_size(request) -> HttpResponse | None:
-    """请求体大小上限（原版无上限，PUT 全量读内存的 DoS 修复）。"""
+    """按实际字节数限制 raw/JSON body，而非仅信任 Content-Length。"""
     limit = getattr(settings, "YGG_MAX_BODY_BYTES", MAX_BODY_DEFAULT)
     try:
-        length = int(request.META.get("CONTENT_LENGTH") or 0)
-    except ValueError:
-        length = 0
-    if length > limit:
-        return error_response(
-            413, "IllegalArgumentException", "请求体过大"
-        )
+        _read_bounded_body(request, limit)
+    except RequestBodyTooLarge:
+        return error_response(413, "IllegalArgumentException", "请求体过大")
     return None
 
 

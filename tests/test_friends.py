@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from django.test import Client
+from django.test import Client, RequestFactory
 
 from accounts.models import User
 from options.models import Option
@@ -135,6 +135,22 @@ class TestFriendsList:
 class TestFriendsUpdate:
     def _put(self, client, token, **payload):
         return api(client, "put", MS + "/friends", payload, token=token)
+
+    def test_actual_body_limit_runs_before_authentication(self, settings):
+        """好友端点同样按实际字节限长，不能绕过统一防护。"""
+        from yggdrasil.minecraftservices import friends_endpoint
+
+        settings.YGG_MAX_BODY_BYTES = 64
+        request = RequestFactory().put(
+            MS + "/friends",
+            data=b"x" * 4096,
+            content_type="application/json",
+        )
+        request.META["CONTENT_LENGTH"] = "1"
+
+        resp = friends_endpoint(request)
+        assert resp.status_code == 413
+        assert json.loads(resp.content)["error"] == "PAYLOAD_TOO_LARGE"
 
     def test_add_by_name_creates_outgoing(self, client, alice, bob):
         tokens = auth(client)

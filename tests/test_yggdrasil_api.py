@@ -29,6 +29,22 @@ pytestmark = pytest.mark.django_db
 BASE = "/api/yggdrasil"
 
 
+class _ChunkedStream(io.BytesIO):
+    """模拟分块输入，并记录应用实际读取的字节数。"""
+
+    def __init__(self, data: bytes, chunk_size: int = 97):
+        super().__init__(data)
+        self.chunk_size = chunk_size
+        self.bytes_read = 0
+
+    def read(self, size=-1):
+        if size < 0 or size > self.chunk_size:
+            size = self.chunk_size
+        chunk = super().read(size)
+        self.bytes_read += len(chunk)
+        return chunk
+
+
 def api(client, method, path, payload=None, **headers):
     fn = getattr(client, method)
     kwargs = {"content_type": "application/json", **headers}
@@ -167,6 +183,55 @@ class TestAuthenticate:
             huge = {"username": "y@x.com", "password": "x" * 4096}
             resp = api(client, "post", "/authserver/authenticate", huge)
             assert resp.status_code in (413, 400)
+
+    def test_valid_body_without_content_length(self, seeded, settings):
+        """chunked 合法 JSON 读取后仍可由 request.body 正常解析。"""
+        from django.test import RequestFactory
+
+        from yggdrasil.views import authenticate
+
+        settings.YGG_MAX_BODY_BYTES = 1024
+        payload = json.dumps({
+            "username": "y@x.com", "password": "password8",
+        }).encode()
+        request = RequestFactory().post(
+            BASE + "/authserver/authenticate",
+            data=payload,
+            content_type="application/json",
+        )
+        request.META.pop("CONTENT_LENGTH")
+        stream = _ChunkedStream(payload)
+        request._stream = stream
+
+        resp = authenticate(request)
+        assert resp.status_code == 200
+        assert request.body == payload
+        assert stream.bytes_read == len(payload)
+
+    @pytest.mark.parametrize("declared", [None, "1"])
+    def test_actual_body_over_limit_is_bounded(self, seeded, settings, declared):
+        """缺失或伪造 Content-Length 时，至多读取上限 + 1 字节。"""
+        from django.test import RequestFactory
+
+        from yggdrasil.views import authenticate
+
+        settings.YGG_MAX_BODY_BYTES = 64
+        payload = b'{"username":"' + b"x" * 4096 + b'"}'
+        request = RequestFactory().post(
+            BASE + "/authserver/authenticate",
+            data=payload,
+            content_type="application/json",
+        )
+        if declared is None:
+            request.META.pop("CONTENT_LENGTH")
+        else:
+            request.META["CONTENT_LENGTH"] = declared
+        stream = _ChunkedStream(payload)
+        request._stream = stream
+
+        resp = authenticate(request)
+        assert resp.status_code == 413
+        assert stream.bytes_read == 65
 
     def test_content_type_required(self, client, seeded):
         resp = client.post(

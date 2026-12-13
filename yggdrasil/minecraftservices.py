@@ -23,7 +23,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from players.models import Friendship, Player
 
-from .middleware import get_bearer_user
+from .middleware import check_body_size, get_bearer_user
 
 PRESENCE_TTL = 300  # 5 分钟无上报视为离线（规范 §4.3 建议）
 ZERO_UUID = "0" * 32
@@ -50,6 +50,15 @@ def _friends_error(request, status, error, message, details=None):
         },
         status=status,
     )
+
+
+def _body_size_error(request):
+    """好友协议 413；实际读取限制由统一 Yggdrasil helper 执行。"""
+    if check_body_size(request) is not None:
+        return _friends_error(
+            request, 413, "PAYLOAD_TOO_LARGE", "请求体过大"
+        )
+    return None
 
 
 def _auth(request):
@@ -149,6 +158,9 @@ def _friends_snapshot(player: Player) -> dict:
 @require_http_methods(["GET", "PUT"])
 def friends_endpoint(request):
     """GET=快照 / PUT=动作（同 URL 按方法分派）。"""
+    if request.method == "PUT":
+        if err := _body_size_error(request):
+            return err
     user, _row, player = _auth(request)
     if user is None:
         return player
@@ -188,6 +200,8 @@ def friends_update(request):
     - 已是好友 / 已有 outgoing：幂等成功
     - REMOVE：删好友 / 撤回 outgoing / 拒绝 incoming / 无关系幂等
     """
+    if err := _body_size_error(request):
+        return err
     user, _row, player = _auth(request)
     if user is None:
         return player
@@ -248,6 +262,8 @@ def _get_presence(player: Player) -> dict:
 @require_POST
 def presence_update(request):
     """POST /presence：上报我的状态 + 取回好友状态（规范 §4.3）。"""
+    if err := _body_size_error(request):
+        return err
     user, _row, player = _auth(request)
     if user is None:
         return player
@@ -308,6 +324,9 @@ def _privileges_payload() -> dict:
 @require_http_methods(["GET", "POST"])
 def player_attributes(request):
     """GET/POST /player/attributes：用户属性与好友设置（规范 §4.4/§4.5）。"""
+    if request.method == "POST":
+        if err := _body_size_error(request):
+            return err
     user, _row, player = _auth(request)
     if user is None:
         return player
