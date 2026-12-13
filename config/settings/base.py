@@ -172,7 +172,8 @@ OAUTH2_PROVIDER = {
     "DEFAULT_SCOPES": ["User.Read"],
     "ACCESS_TOKEN_EXPIRE_SECONDS": 3600 * 24 * 7,  # 与原版 token 有效期一致
     "REQUEST_APPROVAL_PROMPT": "auto",
-    # password grant 已验证可用（Phase 0），保持默认启用
+    # password grant 已验证可用（Phase 0），保持默认启用；用户认证接入共享 IP 锁定
+    "OAUTH2_VALIDATOR_CLASS": "config.oauth2_validators.LoginGuardOAuth2Validator",
     "APPLICATION_MODEL": "oauth2_provider.Application",
     "PKCE_REQUIRED": False,  # 原 Passport 无 PKCE 要求
     # RFC 9700 BCP：关闭本站未使用的 implicit grant（DOT 4.0 起的合规默认）

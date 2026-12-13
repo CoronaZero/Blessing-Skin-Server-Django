@@ -20,12 +20,17 @@ def _key(ip: str) -> str:
     return "login_fails:" + hashlib.sha256(ip.encode()).hexdigest()
 
 
+def is_hard_locked(ip: str) -> bool:
+    """按失败计数硬锁定；用于没有交互验证码能力的认证通道。"""
+    return (cache.get(_key(ip), 0) or 0) >= LOCK_THRESHOLD
+
+
 def is_locked(ip: str) -> bool:
-    """是否锁定：provider 启用时由验证码承担人机校验（原版 >3 次强制
-    验证码的语义），未启用时按失败计数硬锁。"""
+    """网页登录是否锁定：provider 启用时由验证码承担人机校验，
+    未启用时按失败计数硬锁。"""
     if get_provider():
         return False
-    return (cache.get(_key(ip), 0) or 0) >= LOCK_THRESHOLD
+    return is_hard_locked(ip)
 
 
 def record_failure(ip: str) -> None:

@@ -11,6 +11,7 @@ import pytest
 from oauth2_provider.models import get_application_model
 
 from accounts.models import User
+from options.models import Option
 
 pytestmark = pytest.mark.django_db
 
@@ -56,6 +57,19 @@ def basic_auth(client_id, client_secret):
 
 
 class TestPasswordGrant:
+    @staticmethod
+    def _request(client, password, *, username="grant@x.com", secret="test-client-secret"):
+        return client.post(
+            "/oauth/token/",
+            {
+                "grant_type": "password",
+                "username": username,
+                "password": password,
+            },
+            REMOTE_ADDR="7.7.7.7",
+            **basic_auth("test-client-id", secret),
+        )
+
     def test_token_endpoint_issues_access_token(self, client, app):
         user = User.objects.create_user(
             email="grant@x.com", nickname="g", password="password8"
@@ -89,6 +103,46 @@ class TestPasswordGrant:
         )
         assert resp.status_code == 400
         assert "error" in resp.json()
+
+    def test_failures_lock_password_grant(self, client, app):
+        User.objects.create_user(
+            email="grant@x.com", nickname="g", password="password8"
+        )
+        for _ in range(5):
+            assert self._request(client, "wrong-pass").status_code == 400
+        resp = self._request(client, "password8")
+        assert resp.status_code == 400
+        assert "access_token" not in resp.json()
+
+    def test_captcha_provider_does_not_disable_password_grant_lock(self, client, app):
+        """非交互 token 端点没有验证码，provider 开启时也必须硬锁定。"""
+        Option.objects.set("captcha_provider", "turnstile")
+        User.objects.create_user(
+            email="grant@x.com", nickname="g", password="password8"
+        )
+        for _ in range(5):
+            self._request(client, "wrong-pass")
+        assert self._request(client, "password8").status_code == 400
+
+    def test_login_failures_also_lock_password_grant(self, client, app):
+        User.objects.create_user(
+            email="grant@x.com", nickname="g", password="password8"
+        )
+        for _ in range(5):
+            client.post("/auth/login", {
+                "identification": "grant@x.com", "password": "wrong-pass",
+            }, REMOTE_ADDR="7.7.7.7")
+        assert self._request(client, "password8").status_code == 400
+
+    def test_bad_client_secret_does_not_record_user_failure(self, client, app):
+        """客户端认证必须先于用户认证，避免匿名请求制造 IP 锁定。"""
+        User.objects.create_user(
+            email="grant@x.com", nickname="g", password="password8"
+        )
+        for _ in range(5):
+            resp = self._request(client, "wrong-pass", secret="wrong-secret")
+            assert resp.status_code == 401
+        assert self._request(client, "password8").status_code == 200
 
     def test_bad_client_secret_rejected(self, client, app):
         resp = client.post(
