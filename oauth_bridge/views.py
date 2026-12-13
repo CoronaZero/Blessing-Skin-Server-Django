@@ -357,6 +357,8 @@ def _choose_bind(request, pending: dict):
     ip = get_client_ip(request)
     if login_guard.is_locked(ip):
         return json_response("登录失败次数过多，请 1 小时后再试", FAILURE)
+    if not verify_captcha(request.POST.get("captcha"), ip=ip):
+        return json_response("人机验证未通过", FAILURE)
     user = authenticate(request, username=email, password=password)
     if user is None:
         login_guard.record_failure(ip)

@@ -15,6 +15,23 @@
     </div>
   </div>
 
+  {% if captcha.provider %}
+  <div class="card" style="margin-bottom:16px">
+    <div class="card-body">
+      <h2 style="font-size:15px;margin:0 0 12px">人机验证</h2>
+      {% if captcha.provider == "turnstile" %}
+      <div class="bs-field" id="captcha-slot" data-sitekey="{{ captcha.sitekey }}"></div>
+      {% elif captcha.provider == "recaptcha" %}
+      <div class="bs-field">
+        <div id="captcha-slot" class="g-recaptcha"
+             data-sitekey="{{ captcha.sitekey }}"></div>
+      </div>
+      {% endif %}
+      <input type="hidden" id="captcha-token">
+    </div>
+  </div>
+  {% endif %}
+
   <div class="card" style="margin-bottom:16px">
     <div class="card-body">
       <h2 style="font-size:15px;margin:0 0 12px">绑定已有账号</h2>
@@ -58,15 +75,6 @@
           <input class="form-control" id="id-invite" name="invitation_code" required>
         </div>
         {% endif %}
-        {% if captcha.provider == "turnstile" %}
-        <div class="bs-field" id="captcha-slot" data-sitekey="{{ captcha.sitekey }}"></div>
-        {% elif captcha.provider == "recaptcha" %}
-        <div class="bs-field">
-          <div id="captcha-slot" class="g-recaptcha"
-               data-sitekey="{{ captcha.sitekey }}"></div>
-        </div>
-        {% endif %}
-        <input type="hidden" name="captcha" id="captcha-token">
         <button class="btn btn-outline-primary" type="submit" id="create-submit"
                 style="width:100%">
           创建新账号
@@ -99,9 +107,18 @@
       e.preventDefault();
       btn.disabled = true;
       try {
-        var payload = await window.bsPost(
-          "/oauth/microsoft/choose", new FormData(form)
+        var formData = new FormData(form);
+        var captchaInput = document.getElementById("captcha-token");
+        var recaptchaResponse = document.querySelector(
+          '[name="g-recaptcha-response"]'
         );
+        // 绑定与创建共用一个 widget，各自提交时携带对应 provider 的 token。
+        if (recaptchaResponse) {
+          formData.set("captcha", recaptchaResponse.value);
+        } else if (captchaInput) {
+          formData.set("captcha", captchaInput.value);
+        }
+        var payload = await window.bsPost("/oauth/microsoft/choose", formData);
         if (payload.code === 0) {
           window.location.href =
             (payload.data && payload.data.redirectTo) || "/user";
@@ -126,5 +143,7 @@
 
 {% if captcha.provider == "turnstile" %}
 <script src="{% static 'js/turnstile.js' %}" defer></script>
+{% elif captcha.provider == "recaptcha" %}
+<script src="https://www.recaptcha.net/recaptcha/api.js" async defer></script>
 {% endif %}
 {% endblock %}

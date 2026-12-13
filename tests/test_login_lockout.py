@@ -108,6 +108,43 @@ class TestChooseBindLockout:
         user.refresh_from_db()
         assert not hasattr(user, "msa_identity")
 
+    @pytest.mark.parametrize("provider", ["turnstile", "recaptcha"])
+    def test_captcha_required_before_password_authentication(
+        self, client, user, monkeypatch, provider
+    ):
+        """启用验证码后，正确站内密码也不能绕过人机校验。"""
+        from unittest.mock import patch
+
+        from oauth_bridge.models import MsaIdentity
+
+        Option.objects.set("captcha_provider", provider)
+        self._prepare_pending(client, monkeypatch)
+        with patch("oauth_bridge.views.authenticate", return_value=None) as auth:
+            resp = client.post("/oauth/microsoft/choose", {
+                "action": "bind", "email": "u@x.com", "password": "password8",
+            }, REMOTE_ADDR="7.7.7.7")
+        assert "人机验证未通过" in resp.json()["message"]
+        auth.assert_not_called()
+        assert not MsaIdentity.objects.filter(user=user).exists()
+
+    @pytest.mark.parametrize("provider", ["turnstile", "recaptcha"])
+    def test_valid_captcha_allows_bind(self, client, user, monkeypatch, provider):
+        from unittest.mock import patch
+
+        Option.objects.set("captcha_provider", provider)
+        self._prepare_pending(client, monkeypatch)
+        with (
+            patch("accounts.captcha._http_verify_turnstile", return_value=True) as t,
+            patch("accounts.captcha._http_verify_recaptcha", return_value=True) as r,
+        ):
+            resp = client.post("/oauth/microsoft/choose", {
+                "action": "bind", "email": "u@x.com", "password": "password8",
+                "captcha": "good-token",
+            }, REMOTE_ADDR="7.7.7.7")
+        assert resp.json()["code"] == 0
+        assert (t.call_count + r.call_count) == 1
+        assert user.msa_identity.sub == "sub-1"
+
     def test_login_failures_also_lock_choose_bind(self, client, user, monkeypatch):
         """登录入口与绑定入口共用同一计数：login 撞满后 choose 同 IP 拒绝。"""
         self._prepare_pending(client, monkeypatch)

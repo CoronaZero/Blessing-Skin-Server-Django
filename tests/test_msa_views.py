@@ -327,6 +327,18 @@ class TestChoosePage:
         resp = client.get("/oauth/microsoft/choose")
         assert "创建新账号".encode() in resp.content
 
+    @pytest.mark.parametrize("provider", ["turnstile", "recaptcha"])
+    def test_captcha_is_shared_by_bind_and_create(self, client, monkeypatch, provider):
+        """两种操作共用一个 widget，但各自提交时都必须携带 token。"""
+        self._prepare(client, monkeypatch, captcha_provider=provider)
+        html = client.get("/oauth/microsoft/choose").content.decode()
+        assert html.count('id="captcha-slot"') == 1
+        assert html.index('id="captcha-slot"') < html.index('id="bind-form"')
+        assert 'formData.set("captcha"' in html
+        assert "g-recaptcha-response" in html
+        if provider == "recaptcha":
+            assert "recaptcha/api.js" in html
+
     def test_create_respects_site_registration_off(self, client, monkeypatch):
         self._prepare(client, monkeypatch, disable_registration=1)
         resp = client.post("/oauth/microsoft/choose", {"action": "create"})
