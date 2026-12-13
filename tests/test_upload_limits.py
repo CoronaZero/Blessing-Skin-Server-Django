@@ -42,6 +42,26 @@ def user_client(client):
     return client
 
 
+def _png_header(size):
+    """构造无有效像素数据的 PNG，用于验证大图在完整解码前被拒绝。"""
+    import struct
+    import zlib
+
+    width, height = size
+
+    def chunk(kind, payload):
+        checksum = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", checksum)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(b""))
+        + chunk(b"IEND", b"")
+    )
+
+
 def _upload(client, data, name="t", ttype="steve"):
     import io as _io
 
@@ -89,6 +109,27 @@ class TestPixelLimitOption:
         Option.objects.set("max_texture_width", "256")
         resp = _upload(user_client, _png((128, 64)))
         assert resp.json()["code"] == 0
+
+
+class TestValidationPixelCap:
+    def test_total_pixels_rejected_before_decode(self, monkeypatch):
+        from textures.validation import validate_texture_image
+
+        def unexpected_load(self):
+            raise AssertionError("超大图片不应进入完整解码")
+
+        monkeypatch.setattr(Image.Image, "load", unexpected_load)
+        result = validate_texture_image(_png_header((8192, 8192)), "steve")
+        assert not result.valid
+        assert "像素总量超过上限" in result.error
+
+    def test_cape_padding_also_enforces_pixel_cap(self, monkeypatch):
+        from textures import validation
+
+        monkeypatch.setattr(validation, "MAX_TEXTURE_PIXELS", 2048, raising=False)
+        result = validation.validate_texture_image(_png((44, 34)), "cape")
+        assert not result.valid
+        assert "像素总量超过上限" in result.error
 
 
 class TestRenderPixelCap:

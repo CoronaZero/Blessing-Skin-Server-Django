@@ -7,6 +7,10 @@ from PIL import Image
 
 from .dataclasses_models import ValidationResult
 
+# 解码总像素硬上限：约 2048×2048。单边宽度选项无法阻止 8192×8192
+# 解压成数百 MiB 像素缓冲；总像素限制在 Image.load() 前执行。
+MAX_TEXTURE_PIXELS = 4 * 1024 * 1024
+
 
 def _max_texture_width() -> int:
     """像素尺寸上限：读选项 max_texture_width（对照 PHP 原版执行项）。
@@ -48,6 +52,10 @@ def validate_texture_image(data: bytes, texture_type: str) -> ValidationResult:
             return ValidationResult(
                 valid=False, error=f"图片尺寸超过上限（{max_width}px）"
             )
+        if width * height > MAX_TEXTURE_PIXELS:
+            return ValidationResult(
+                valid=False, error=f"图片像素总量超过上限（{MAX_TEXTURE_PIXELS}）"
+            )
         img.load()
     except Exception:
         return ValidationResult(valid=False, error="不是有效的 PNG 图片")
@@ -77,11 +85,15 @@ def validate_texture_image(data: bytes, texture_type: str) -> ValidationResult:
             and height % 17 == 0
             and width // 22 == height // 17
         ):
-            padded = Image.new(
-                "RGBA",
-                (((width + 63) // 64) * 64, ((height + 31) // 32) * 32),
-                (0, 0, 0, 0),
+            padded_size = (
+                ((width + 63) // 64) * 64,
+                ((height + 31) // 32) * 32,
             )
+            if padded_size[0] * padded_size[1] > MAX_TEXTURE_PIXELS:
+                return ValidationResult(
+                    valid=False, error=f"图片像素总量超过上限（{MAX_TEXTURE_PIXELS}）"
+                )
+            padded = Image.new("RGBA", padded_size, (0, 0, 0, 0))
             padded.paste(img, (0, 0))
             img = padded
             width, height = img.size
@@ -90,23 +102,29 @@ def validate_texture_image(data: bytes, texture_type: str) -> ValidationResult:
     else:
         return ValidationResult(valid=False, error=f"未知的纹理类型：{texture_type}")
 
-    # 重编码消毒：统一 RGBA、剥离全部元数据（对照原版 Imagick stripImage）
-    sanitized = img.convert("RGBA") if img.mode != "RGBA" else img.copy()
-    buf = io.BytesIO()
-    sanitized.save(buf, format="PNG", optimize=True)
-    normalized = buf.getvalue()
-    # 材质 hash 采用规范定义的像素级 SHA-256（L243-254）：
-    # 与 PNG 编码方式无关，同像素即同 hash，客户端可跨站复用缓存。
-    # 旧数据仍按文件级 hash 保存（URL 不变），仅新上传采用新算法。
-    digest = _pixel_digest(sanitized)
+    # 重编码消毒：统一 RGBA、剥离全部元数据（对照原版 Imagick stripImage）。
+    # 已是 RGBA 时直接复用解码对象，避免无意义的全尺寸 copy。
+    sanitized = img if img.mode == "RGBA" else img.convert("RGBA")
+    if sanitized is not img:
+        img.close()
+    try:
+        buf = io.BytesIO()
+        sanitized.save(buf, format="PNG", optimize=True)
+        normalized = buf.getvalue()
+        # 材质 hash 采用规范定义的像素级 SHA-256（L243-254）：
+        # 与 PNG 编码方式无关，同像素即同 hash，客户端可跨站复用缓存。
+        # 旧数据仍按文件级 hash 保存（URL 不变），仅新上传采用新算法。
+        digest = _pixel_digest(sanitized)
 
-    return ValidationResult(
-        valid=True,
-        normalized=normalized,
-        digest=digest,
-        width=width,
-        height=height,
-    )
+        return ValidationResult(
+            valid=True,
+            normalized=normalized,
+            digest=digest,
+            width=width,
+            height=height,
+        )
+    finally:
+        sanitized.close()
 
 
 def _pixel_digest(img) -> str:
@@ -119,17 +137,17 @@ def _pixel_digest(img) -> str:
     import struct
 
     width, height = img.size
-    # 转置后行主序即原图列主序
-    transposed = img.transpose(Image.Transpose.TRANSPOSE)
-    tw, th = transposed.size  # tw == height, th == width
-
     digest = hashlib.sha256()
     digest.update(struct.pack(">II", width, height))
 
-    band_rows = 64  # 每批处理的转置图行数（即原图列数）
+    # 每批裁出原图的若干列再转置，其行主序即原图列主序；
+    # 不再先生成一张全尺寸转置副本。
+    band_columns = 64
     black = None
-    for top in range(0, th, band_rows):
-        part = transposed.crop((0, top, tw, min(top + band_rows, th)))
+    for left in range(0, width, band_columns):
+        column = img.crop((left, 0, min(left + band_columns, width), height))
+        part = column.transpose(Image.Transpose.TRANSPOSE)
+        column.close()
         alpha_img = part.getchannel("A")
         a = alpha_img.tobytes()
         if black is None or black.size != part.size:
@@ -145,4 +163,5 @@ def _pixel_digest(img) -> str:
         buf[2::4] = g
         buf[3::4] = b
         digest.update(buf)
+        part.close()
     return digest.hexdigest()

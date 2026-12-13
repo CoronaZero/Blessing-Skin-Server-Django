@@ -646,6 +646,23 @@ class TestP2PixelHash:
         other = Image.new("RGBA", (64, 32), (0, 255, 0, 0))  # 全透明绿
         assert _pixel_digest(opaque) == _pixel_digest(other)
 
+    def test_column_banding_matches_naive_reference(self):
+        """跨越 64 列分块边界时仍与逐像素规范顺序完全一致。"""
+        import hashlib
+        import struct
+
+        from textures.validation import _pixel_digest
+
+        img = Image.new("RGBA", (130, 65))
+        reference = bytearray(struct.pack(">II", 130, 65))
+        for x in range(130):
+            for y in range(65):
+                rgba = (x % 256, y % 256, (x + y) % 256, (x * y) % 256)
+                img.putpixel((x, y), rgba)
+                r, g, b, a = rgba
+                reference.extend((a, r, g, b) if a else (0, 0, 0, 0))
+        assert _pixel_digest(img) == hashlib.sha256(reference).hexdigest()
+
     def test_same_pixels_different_encoding_same_digest(self):
         """同像素不同 PNG 编码（元数据差异）→ 同 hash，规范核心动机。"""
         from PIL.PngImagePlugin import PngInfo
