@@ -150,6 +150,31 @@ class TestLogin:
         assert resp.json()["code"] == 1
 
 
+# ---- 既有会话的封禁 / 停用 ----
+
+
+class TestSessionUserEligibility:
+    @pytest.mark.parametrize("field", ["permission", "is_active"])
+    def test_existing_session_rejected_after_account_disabled(
+        self, client, existing_user, field
+    ):
+        """get_user 必须与 authenticate 使用相同的账号可用性边界。"""
+        from accounts.backends import EmailOrPlayerNameBackend
+
+        client.force_login(existing_user)
+        if field == "permission":
+            existing_user.permission = User.Permission.BANNED
+        else:
+            existing_user.is_active = False
+        existing_user.save(update_fields=[field])
+
+        resp = client.get("/user")
+        assert resp.status_code == 302
+        assert "/auth/login" in resp["Location"]
+        assert not resp.wsgi_request.user.is_authenticated
+        assert EmailOrPlayerNameBackend().get_user(existing_user.uid) is None
+
+
 # ---- 注册 ----
 
 

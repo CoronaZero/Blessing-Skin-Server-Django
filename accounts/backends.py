@@ -50,7 +50,7 @@ class EmailOrPlayerNameBackend:
             user.save(update_fields=["password"])
 
     def get_user(self, uid):
-        try:
-            return User.objects.get(uid=uid)
-        except User.DoesNotExist:
-            return None
+        """恢复会话时重新执行账号可用性检查，使封禁/停用立即生效。"""
+        return User.objects.filter(uid=uid, is_active=True).exclude(
+            permission=User.Permission.BANNED
+        ).first()
