@@ -91,21 +91,27 @@ def parse_target(sanitized_url: str) -> tuple[str, int]:
 
 
 def assert_safe_host(host: str) -> None:
-    """SSRF 防护：禁止解析到回环/内网/保留地址。"""
+    """SSRF 防护：按标准 URL 语义解析主机，禁止解析到非公网地址。"""
     if not host:
         raise FetchError("无效的主机地址")
-    hostname = host.split(":")[0].strip("[]")  # 剥端口、IPv6 括号
-    # 域名解析（失败则拒绝）
+    try:
+        parts = urlsplit(f"//{host}")
+        if parts.username is not None or parts.password is not None:
+            raise FetchError("链接不允许包含用户凭据")
+        hostname = parts.hostname
+    except ValueError as exc:
+        raise FetchError("无效的主机地址") from exc
+    if not hostname:
+        raise FetchError("无效的主机地址")
+
+    # 校验与 requests 必须使用同一主机语义，不能自行按冒号截断 userinfo/IPv6。
     try:
         infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as exc:
         raise FetchError(f"无法解析主机：{hostname}") from exc
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if (
-            ip.is_loopback or ip.is_private or ip.is_link_local
-            or ip.is_reserved or ip.is_multicast or ip.is_unspecified
-        ):
+        if not ip.is_global:
             raise FetchError("不允许拉取内网或本机地址")
 
 

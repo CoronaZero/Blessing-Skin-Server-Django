@@ -117,6 +117,29 @@ class TestSSRF:
         )
         fetcher.assert_safe_host("example.com:443")
 
+    def test_userinfo_authority_rejected(self, monkeypatch):
+        monkeypatch.setattr(
+            fetcher.socket, "getaddrinfo",
+            lambda host, port: [(None, None, None, "", ("93.184.216.34", 0))],
+        )
+        with pytest.raises(fetcher.FetchError, match="凭据"):
+            fetcher.assert_safe_host("example.com:80@127.0.0.1:8000")
+
+    def test_non_global_address_blocked(self):
+        with pytest.raises(fetcher.FetchError):
+            fetcher.assert_safe_host("100.64.0.1")
+
+    def test_ipv6_hostname_parsed_without_splitting_colons(self, monkeypatch):
+        resolved = []
+
+        def fake_getaddrinfo(host, port):
+            resolved.append(host)
+            return [(None, None, None, "", ("2606:4700:4700::1111", 0))]
+
+        monkeypatch.setattr(fetcher.socket, "getaddrinfo", fake_getaddrinfo)
+        fetcher.assert_safe_host("[2606:4700:4700::1111]:443")
+        assert resolved == ["2606:4700:4700::1111"]
+
 
 # ---- 入队（提交视图）----
 
