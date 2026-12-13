@@ -57,6 +57,8 @@ class TestPreviewEndpoint:
         resp = owner_client.get(f"/preview/{texture.tid}?png")
         assert resp.status_code == 200
         assert resp["Content-Type"].startswith("image/")
+        # 动态端点始终要求登录，不能进入共享代理/CDN 缓存。
+        assert resp["Cache-Control"] == "private, max-age=300"
         img = Image.open(io.BytesIO(resp.content))
         # 立绘：双视角 + padding（45° 视角 MC 立绘为瘦高形，比例近似方形）
         assert img.width > 300 and img.height > 300
@@ -122,7 +124,9 @@ class TestPreviewVisibility:
 
     def test_owner_sees_own_private(self, client, private_texture):
         client.force_login(private_texture.uploader)
-        assert client.get(f"/preview/{private_texture.tid}?png").status_code == 200
+        resp = client.get(f"/preview/{private_texture.tid}?png")
+        assert resp.status_code == 200
+        assert resp["Cache-Control"] == "private, max-age=300"
 
     def test_admin_sees_private(self, client, private_texture):
         admin = User.objects.create_user(

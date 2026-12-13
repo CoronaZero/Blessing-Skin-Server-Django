@@ -576,7 +576,8 @@ def preview_texture(request, tid: int):
     if image_bytes is None:
         return HttpResponse(status=404)
     resp = HttpResponse(image_bytes, content_type=f"image/{fmt.lower()}")
-    resp["Cache-Control"] = "public, max-age=86400"
+    # 本端点始终需登录且纹理可随时转为私密；共享缓存只能使用伪静态公开端点。
+    resp["Cache-Control"] = "private, max-age=300"
     return resp
 
 
