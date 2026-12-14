@@ -441,6 +441,8 @@ def _ygg_key_bits() -> int:
 
 # ---- 广播（仅超管）----
 
+BROADCAST_BATCH_SIZE = 500
+
 
 @super_admin_required
 @require_POST
@@ -471,10 +473,25 @@ def broadcast(request):
     content = (request.POST.get("content") or "").strip()
     if not title:
         return json_response("标题不能为空", FAILURE)
+
+    # 仅流式读取收件人 ID，并按固定批量写入，避免全量用户及逐行 INSERT。
+    recipient_ids = (
+        User.objects.filter(permission__gte=User.Permission.NORMAL)
+        .order_by("uid")
+        .values_list("uid", flat=True)
+        .iterator(chunk_size=BROADCAST_BATCH_SIZE)
+    )
+    batch = []
     count = 0
-    for user in User.objects.filter(permission__gte=User.Permission.NORMAL):
-        Notification.objects.create(recipient=user, title=title, content=content)
-        count += 1
+    for uid in recipient_ids:
+        batch.append(Notification(recipient_id=uid, title=title, content=content))
+        if len(batch) == BROADCAST_BATCH_SIZE:
+            Notification.objects.bulk_create(batch)
+            count += len(batch)
+            batch = []
+    if batch:
+        Notification.objects.bulk_create(batch)
+        count += len(batch)
     return json_response(f"已向 {count} 位用户发送", SUCCESS)
 
 

@@ -1,5 +1,7 @@
 """自研管理面板 + 分页用户中心 + 默认材质测试。"""
 
+from unittest.mock import patch
+
 import pytest
 
 from accounts.models import User
@@ -42,6 +44,48 @@ class TestPanelPermissions:
         resp = client.post(f"/admin/users/{target.uid}/action",
                            {"action": "perm", "level": "1"})
         assert resp.json()["code"] != 0
+
+
+class TestBroadcast:
+    def test_uses_bounded_bulk_batches(self, client, monkeypatch):
+        """广播不得逐用户 INSERT；每批对象数必须有固定上限。"""
+        from notifications.models import Notification
+        from panel import views
+
+        actor = _admin(User.Permission.SUPER_ADMIN)
+        client.force_login(actor)
+        for index in range(5):
+            User.objects.create_user(
+                email=f"recipient{index}@x.com",
+                nickname=f"recipient{index}",
+                password="x",
+            )
+        banned = User.objects.create_user(
+            email="banned@x.com", nickname="banned", password="x",
+            permission=User.Permission.BANNED,
+        )
+        monkeypatch.setattr(views, "BROADCAST_BATCH_SIZE", 2, raising=False)
+
+        with (
+            patch(
+                "panel.views.Notification.objects.create",
+                side_effect=AssertionError("广播不得逐用户 create"),
+            ),
+            patch(
+                "panel.views.Notification.objects.bulk_create",
+                wraps=Notification.objects.bulk_create,
+            ) as bulk_create,
+        ):
+            resp = client.post(
+                "/admin/broadcast", {"title": "维护通知", "content": "今晚维护"}
+            )
+
+        assert resp.json()["code"] == 0
+        assert "6" in resp.json()["message"]
+        assert Notification.objects.count() == 6
+        assert not Notification.objects.filter(recipient=banned).exists()
+        assert bulk_create.call_count == 3
+        assert [len(call.args[0]) for call in bulk_create.call_args_list] == [2, 2, 2]
 
 
 class TestPanelOptionsSave:
