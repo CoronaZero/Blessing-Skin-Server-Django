@@ -80,7 +80,8 @@ python manage.py runserver
 | `REDIS_URL` | 空（用数据库 cache） | 进程外共享缓存（多 worker 部署必需）。缺省回落 DatabaseCache（`django_cache_table`，启动命令中的 `createcachetable` 建表）；配置如 `redis://127.0.0.1:6379/0`，带密码：`redis://:密码@127.0.0.1:6379/0`（密码特殊字符需 URL 编码） |
 | `TIME_ZONE` | `UTC` | 显示时区（IANA 名，如 `Asia/Shanghai`）；仅影响页面时间显示，数据库恒存 UTC |
 | `COOKIE_SECURE` | `false` | HTTPS 部署建议置 1（Session/CSRF Cookie 仅加密传输） |
-| `CLIENT_IP_PROXY_DEPTH` | `1` | 可信代理层数；前置 CDN 时设 2（详见 agent.md 坑 12，宁少勿多） |
+| `TRUSTED_PROXY_IPS` | 空 | 可信直连代理 IP/CIDR，逗号分隔；未配置则忽略 XFF 与 X-Forwarded-Proto |
+| `CLIENT_IP_PROXY_DEPTH` | `1` | 白名单代理后的可信层数；前置 CDN 时设 2（宁少勿多） |
 | `YGG_VERBOSE_LOG` | `false` | Yggdrasil 接口审计日志落库（面板可配保留天数） |
 | `SALT` | 空 | 迁移场景：原站 `SALTED2*` 算法历史用户校验所需 |
 
@@ -89,7 +90,8 @@ Settings 分层：`config/settings/{base,dev,test,prod}.py`；`manage.py` 默认
 **HTTPS 反向代理部署（Nginx / 1Panel 等）要点**：
 
 - `CSRF_TRUSTED_ORIGINS` 从 `ALLOWED_HOSTS` 自动派生（含 https/http 两种 scheme）——Django 4+ 对 POST 校验 Origin，不配则登录等提交一律 403
-- 应用自动识别反代传递的 `X-Forwarded-Proto` 头；代理侧确保转发该头（1Panel/OpenResty 反代配置通常默认带）
+- **反代部署必须设置 `TRUSTED_PROXY_IPS`** 为 OpenResty/Nginx 连接 gunicorn 时的实际来源 IP/CIDR；同机非容器通常为 `127.0.0.1,::1`，容器或跨主机部署须查看实际网关/来源地址。只有白名单内对端传入的 `X-Forwarded-For`、`X-Forwarded-Proto` 才会被采信，未配置时两头均被剥离
+- 代理侧确保传递 `X-Forwarded-Proto`（1Panel/OpenResty 反代配置通常默认带）；前置 CDN 等多层代理另设 `CLIENT_IP_PROXY_DEPTH`，层数宁少勿多
 - 全站 HTTPS 后建议环境变量 `COOKIE_SECURE=1`（Session 与 CSRF Cookie 加 Secure 标记）
 - 管理后台 Options 里设置 `site_url=https://你的域名`——邮件链接、安装向导收集的站点地址用它构建
 

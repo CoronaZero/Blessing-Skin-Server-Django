@@ -3,9 +3,16 @@
 安全锚点：XFF 首跳可被客户端伪造，必须取末跳（自家反代追加段）。
 """
 
+import pytest
 from django.test import RequestFactory
 
 from config.clientip import get_client_ip
+
+
+@pytest.fixture(autouse=True)
+def trust_test_proxies(settings):
+    """既有代理解析用例均运行在显式可信的直连代理之后。"""
+    settings.TRUSTED_PROXY_IPS = ["127.0.0.1", "10.0.0.0/8"]
 
 
 def _rf(**meta):
@@ -41,6 +48,18 @@ class TestGetClientIp:
     def test_blank_entries_skipped(self):
         req = _rf(REMOTE_ADDR="10.0.0.1", HTTP_X_FORWARDED_FOR=" , 5.5.5.5 ,")
         assert get_client_ip(req) == "5.5.5.5"
+
+    def test_untrusted_direct_peer_cannot_spoof_xff(self):
+        req = _rf(
+            REMOTE_ADDR="192.0.2.50",
+            HTTP_X_FORWARDED_FOR="203.0.113.99",
+        )
+        assert get_client_ip(req) == "192.0.2.50"
+
+    def test_empty_whitelist_ignores_xff(self, settings):
+        settings.TRUSTED_PROXY_IPS = []
+        req = _rf(REMOTE_ADDR="10.0.0.1", HTTP_X_FORWARDED_FOR="9.9.9.9")
+        assert get_client_ip(req) == "10.0.0.1"
 
 
 class TestProxyDepth:

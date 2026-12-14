@@ -19,6 +19,8 @@ MANAGED_ENV_VARS = [
     "DEBUG",
     "SECRET_KEY",
     "ALLOWED_HOSTS",
+    "CLIENT_IP_PROXY_DEPTH",
+    "TRUSTED_PROXY_IPS",
     "TIME_ZONE",
     "DB_CONNECTION",
     "DB_HOST",
@@ -161,6 +163,23 @@ class TestAllowedHosts:
     def test_comma_separated_parsing(self, monkeypatch, tmp_path):
         base = load_base(monkeypatch, tmp_path, ALLOWED_HOSTS="skin.example.com, cdn.example.com")
         assert base.ALLOWED_HOSTS == ["skin.example.com", "cdn.example.com"]
+
+
+class TestTrustedProxySettings:
+    def test_default_is_empty(self, monkeypatch, tmp_path):
+        base = load_base(monkeypatch, tmp_path)
+        assert base.TRUSTED_PROXY_IPS == []
+
+    def test_comma_separated_ips_and_networks(self, monkeypatch, tmp_path):
+        base = load_base(
+            monkeypatch, tmp_path,
+            TRUSTED_PROXY_IPS="127.0.0.1, 10.0.0.0/8, ::1",
+        )
+        assert base.TRUSTED_PROXY_IPS == ["127.0.0.1", "10.0.0.0/8", "::1"]
+
+    def test_header_filter_runs_before_security_middleware(self, monkeypatch, tmp_path):
+        base = load_base(monkeypatch, tmp_path)
+        assert base.MIDDLEWARE[0] == "config.clientip.ProxyHeaderTrustMiddleware"
 
 
 class TestModeModules:

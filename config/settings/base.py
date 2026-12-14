@@ -49,6 +49,14 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
+# 可信直连代理白名单（IP/CIDR，逗号分隔）；默认空，不信任任何代理头。
+# 只有 REMOTE_ADDR 命中时才采信 XFF 与 X-Forwarded-Proto。
+TRUSTED_PROXY_IPS = [
+    item.strip()
+    for item in os.environ.get("TRUSTED_PROXY_IPS", "").split(",")
+    if item.strip()
+]
+
 # 客户端 IP 识别的可信代理层数（Django 直连代理链：反代/CDN 各算一层）。
 # get_client_ip 取 XFF 右起第 N 跳：默认 1（单层反代=末跳）；
 # 前置 CDN 时设 2（末跳是 CDN 节点 IP，真实客户端在倒数第二跳）。
@@ -210,6 +218,7 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
+    "config.clientip.ProxyHeaderTrustMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",

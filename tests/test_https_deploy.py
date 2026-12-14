@@ -3,7 +3,8 @@
 import re
 
 import pytest
-from django.test import Client
+from django.http import HttpResponse
+from django.test import Client, RequestFactory
 
 from accounts.models import User
 
@@ -15,7 +16,10 @@ def load_base(monkeypatch, tmp_path, **env):
 
     env_file = env.pop("__env_file", None)
     monkeypatch.setenv("ENV_FILE", str(env_file) if env_file else str(tmp_path / "no.env"))
-    for key in ("SECRET_KEY", "DEBUG", "ALLOWED_HOSTS", "COOKIE_SECURE"):
+    for key in (
+        "SECRET_KEY", "DEBUG", "ALLOWED_HOSTS", "COOKIE_SECURE",
+        "CLIENT_IP_PROXY_DEPTH", "TRUSTED_PROXY_IPS",
+    ):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -69,6 +73,36 @@ class TestTrustedOriginsSettings:
         base = load_base(monkeypatch, tmp_path, SECRET_KEY="k", COOKIE_SECURE="1")
         assert base.SESSION_COOKIE_SECURE is True
         assert base.CSRF_COOKIE_SECURE is True
+
+
+class TestProxyHeaderTrust:
+    def _inspect(self, settings, remote_addr):
+        from config.clientip import ProxyHeaderTrustMiddleware
+
+        settings.TRUSTED_PROXY_IPS = ["10.0.0.0/8"]
+        seen = {}
+
+        def get_response(request):
+            seen["scheme"] = request.scheme
+            seen["xff"] = request.META.get("HTTP_X_FORWARDED_FOR")
+            return HttpResponse()
+
+        request = RequestFactory().get(
+            "/",
+            REMOTE_ADDR=remote_addr,
+            HTTP_X_FORWARDED_FOR="203.0.113.7",
+            HTTP_X_FORWARDED_PROTO="https",
+        )
+        ProxyHeaderTrustMiddleware(get_response)(request)
+        return seen
+
+    def test_untrusted_peer_headers_are_stripped(self, settings):
+        seen = self._inspect(settings, "192.0.2.20")
+        assert seen == {"scheme": "http", "xff": None}
+
+    def test_trusted_cidr_headers_are_preserved(self, settings):
+        seen = self._inspect(settings, "10.2.3.4")
+        assert seen == {"scheme": "https", "xff": "203.0.113.7"}
 
 
 class TestCsrfOriginBehavior:

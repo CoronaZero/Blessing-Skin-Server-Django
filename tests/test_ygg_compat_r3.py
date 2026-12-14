@@ -106,12 +106,13 @@ class TestJoinIpCheck:
         assert join_server(client, tokens, ip="1.2.3.4").status_code == 204
         assert has_joined(client).status_code == 200
 
-    def test_forwarded_for_used_at_join(self, client, seeded):
-        """join 记录的是 X-Forwarded-For 末跳（自家反代追加的真实客户端 IP）。
+    def test_forwarded_for_used_at_join(self, client, seeded, settings):
+        """可信反代追加的 XFF 末跳作为 join 记录的真实客户端 IP。
 
         取首跳可被客户端自带 XFF 伪造（反代为追加语义），
         限流/审计一律不可信，改取末跳（见 config.clientip）。
         """
+        settings.TRUSTED_PROXY_IPS = ["10.0.0.1"]
         tokens = authenticate(client)
         resp = client.post(
             BASE + "/sessionserver/session/minecraft/join",
