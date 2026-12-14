@@ -4,14 +4,20 @@
   properties 中解析后**重新拼 canonical URL**，绝不直接请求上游给的任意 URL；
 - 本地文件名用内容 sha256（与站内纹理存储命名一致），不建 Texture 记录
   （不占积分、不进皮肤库，仅作为透传签名的纹理载体）；
-- 同步 best-effort：失败不阻塞绑定/透传，下次再试。
+- 同步 best-effort：请求只负责入队，后台单线程执行；失败/进程重启后可在
+  后续透传时重试，不阻塞绑定/透传响应。
 """
 
 import base64
 import hashlib
 import json
+import logging
 import re
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 
+from django.core.cache import cache
 from django.utils import timezone
 
 from . import httpclient
@@ -21,6 +27,12 @@ TEXTURE_CDN = "https://textures.minecraft.net/texture/"
 MAX_TEXTURE_BYTES = 8 * 1024 * 1024  # 与站外导入一致的体积上限
 _MOJANG_HASH = re.compile(r"^[0-9a-f]{20,64}$")
 _PNG_HEAD = b"\x89PNG\r\n\x1a\n"
+
+# 每进程最多 16 个待处理任务，单线程执行；共享 cache 防止多 worker 重复入队。
+_MAX_PENDING_SYNCS = 16
+_PENDING_TTL_SECONDS = 300
+_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mojang-texture-sync")
+_SLOTS = threading.BoundedSemaphore(_MAX_PENDING_SYNCS)
 
 
 def _valid_hash(value: str) -> bool:
@@ -146,3 +158,60 @@ def sync_binding_textures(binding: MojangBinding, profile: dict) -> bool:
             "cape_mojang_hash", "cape_local_hash", "textures_synced_at",
         ])
     return changed
+
+
+# ---- 请求外同步队列 ----
+
+
+def _pending_key(binding_id: int) -> str:
+    return f"mojang_texture_sync:{binding_id}"
+
+
+def _release_pending(key: str, token: str) -> None:
+    """只释放本任务的标记；异常时等待 TTL，避免误删后继任务标记。"""
+    try:
+        if cache.get(key) == token:
+            cache.delete(key)
+    except Exception:  # noqa: BLE001 - best-effort 队列不能影响请求或 worker
+        pass
+
+
+def _run_queued_sync(binding_id: int, profile: dict, key: str, token: str) -> None:
+    """worker 内重新读取绑定，避免使用请求线程的 ORM 对象与数据库连接。"""
+    from django.db import close_old_connections
+
+    try:
+        close_old_connections()
+        binding = MojangBinding.objects.filter(pk=binding_id).first()
+        if binding is not None:
+            sync_binding_textures(binding, profile)
+    except Exception:  # noqa: BLE001 - 后台任务不得向上抛出
+        logging.getLogger("oauth_bridge.sync").exception(
+            "正版纹理同步任务失败（binding=%s）", binding_id
+        )
+    finally:
+        _release_pending(key, token)
+        _SLOTS.release()
+        close_old_connections()
+
+
+def queue_binding_textures(binding: MojangBinding, profile: dict) -> bool:
+    """将纹理同步放入有界单线程队列；已排队、队列满或缓存异常时返回 False。"""
+    if not _SLOTS.acquire(blocking=False):
+        return False
+    key = _pending_key(binding.pk)
+    token = uuid.uuid4().hex
+    try:
+        if not cache.add(key, token, _PENDING_TTL_SECONDS):
+            _SLOTS.release()
+            return False
+    except Exception:  # noqa: BLE001 - 队列不可用不阻塞绑定/透传
+        _SLOTS.release()
+        return False
+    try:
+        _EXECUTOR.submit(_run_queued_sync, binding.pk, profile, key, token)
+    except Exception:  # noqa: BLE001 - executor 关闭等异常按未入队处理
+        _release_pending(key, token)
+        _SLOTS.release()
+        return False
+    return True

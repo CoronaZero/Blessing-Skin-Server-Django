@@ -13,7 +13,7 @@ Blessing Skin Server 的 **Django 重写版**：一个 Minecraft 皮肤站，让
 | 领域 | 能力 |
 |---|---|
 | 认证 | 邮箱/角色名登录、注册、邮箱验证、一次性密码重置、Cloudflare Turnstile / reCAPTCHA 验证码（默认关闭） |
-| Microsoft 账号 | Azure AD v2 OAuth 登录/注册（按 sub 绑定防接管）；**正版角色绑定**（Xbox/XSTS 链路验证，只读角色）；**正版验证透传**（绑定过的玩家可用正版客户端进入指向本站的 authlib-injector 服务器，上游确认后放行） |
+| Microsoft 账号 | Azure AD v2 OAuth 登录/注册（按 sub 绑定防接管）；**正版角色绑定**（Xbox/XSTS 链路验证，只读角色）；**正版验证透传**（绑定过的玩家可用正版客户端进入指向本站的 authlib-injector 服务器，上游确认后放行）；正版纹理后台同步，不阻塞绑定/进服 |
 | 好友系统 | `/api/yggdrasil/minecraftservices/*` 全套端点：好友申请状态机、在线状态、ETag/304、429 限频（对照原版 authlib 10.0.77） |
 | 密码兼容 | PHP 原版全部 10 种哈希算法可校验（MD5/SHA 系裸散列、`$2y$` bcrypt、Argon2），登录自动升级 Argon2 |
 | 皮肤库 | 上传（PNG 校验/尺寸/比例/重编码消毒）、搜索分类排序分页、hash 去重、积分计费；2D 预览伪静态指纹端点（规范高度 CDN 一年 immutable，其他高度短缓存） |

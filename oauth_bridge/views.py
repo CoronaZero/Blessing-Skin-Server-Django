@@ -29,7 +29,7 @@ from options.models import Option
 from . import msauth, options
 from .models import MojangBinding, MsaIdentity, UnbindCooldown
 from .state import pop_state, put_state
-from .sync import sync_binding_textures
+from .sync import queue_binding_textures
 
 # 正版 profile id：32 位无连字符小写 hex
 _MC_UUID = re.compile(r"^[0-9a-f]{32}$")
@@ -266,8 +266,8 @@ def _genuine_callback(request, code: str):
             "该正版角色已被其他站内账号绑定", "/user/players",
         )
     binding = MojangBinding.objects.create(user=user, mc_uuid=mc_uuid, mc_name=mc_name)
-    # 纹理同步失败不阻塞绑定（透传时会再补）
-    sync_binding_textures(binding, profile)
+    # 纹理同步进入后台队列，绑定响应不等待 Mojang 纹理下载。
+    queue_binding_textures(binding, profile)
     from notifications.services import notify
 
     notify(

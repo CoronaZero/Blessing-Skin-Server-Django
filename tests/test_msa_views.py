@@ -11,7 +11,7 @@ import pytest
 from django.core.files.storage import FileSystemStorage
 
 from accounts.models import User
-from oauth_bridge import msauth
+from oauth_bridge import msauth, sync
 from oauth_bridge.models import MojangBinding, MsaIdentity
 from options.models import Option
 
@@ -60,11 +60,13 @@ def make_mojang_profile(mc_uuid="a" * 32, mc_name="Notch", skin_url=None):
 
 
 @pytest.fixture(autouse=True)
-def _tmp_storage(tmp_path, settings):
+def _tmp_storage(tmp_path, settings, monkeypatch):
     settings.TEXTURE_STORAGE_ROOT = str(tmp_path / "t")
     from textures import storage as sm
 
     sm.texture_storage._storage = FileSystemStorage(location=settings.TEXTURE_STORAGE_ROOT)
+    # 绑定回调测试同步执行已入队任务，避免 SQLite 内存库跨线程连接。
+    monkeypatch.setattr(sync._EXECUTOR, "submit", lambda fn, *args: fn(*args))
     yield
     sm.texture_storage._storage = None
 

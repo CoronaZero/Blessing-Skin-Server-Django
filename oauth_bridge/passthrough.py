@@ -21,7 +21,7 @@ from accounts.models import User
 
 from . import httpclient, options
 from .models import MojangBinding
-from .sync import sync_binding_textures
+from .sync import queue_binding_textures
 
 MOJANG_HAS_JOINED = "https://sessionserver.mojang.com/session/minecraft/hasJoined"
 UPSTREAM_TIMEOUT = 5  # 秒：服务端进服等待敏感，上游必须短超时
@@ -132,8 +132,8 @@ def try_passthrough(request, username: str, server_id: str) -> HttpResponse | No
         binding.mc_name = mc_name
         binding.save(update_fields=["mc_name"])
 
-    # 纹理同步（变更检测；失败不阻塞进服，客户端按旧纹理/默认渲染）
-    sync_binding_textures(binding, profile)
+    # 纹理同步进入后台队列；本次先用已有纹理/默认纹理完成进服。
+    queue_binding_textures(binding, profile)
 
     payload = _build_profile(request, binding, mc_name)
     if payload is None:

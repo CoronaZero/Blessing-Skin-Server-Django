@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from django.core.files.storage import FileSystemStorage
 
 from accounts.models import User
-from oauth_bridge import httpclient, sync
+from oauth_bridge import httpclient, passthrough, sync
 from oauth_bridge.models import MojangBinding
 from options.models import Option
 
@@ -92,12 +92,14 @@ class FakeResp:
 
 
 @pytest.fixture(autouse=True)
-def _env(tmp_path, settings):
+def _env(tmp_path, settings, monkeypatch):
     settings.TEXTURE_STORAGE_ROOT = str(tmp_path / "t")
     from textures import storage as sm
 
     sm.texture_storage._storage = FileSystemStorage(location=settings.TEXTURE_STORAGE_ROOT)
     Option.objects.set("ygg_private_key", sign_key())
+    # 请求测试同步执行已入队任务，避免 SQLite 内存库跨线程连接。
+    monkeypatch.setattr(sync._EXECUTOR, "submit", lambda fn, *args: fn(*args))
     yield
     sm.texture_storage._storage = None
 
@@ -161,6 +163,56 @@ class TestTextureDownload:
         assert sync._download_texture("cd" * 32) is None
         assert not response.content_accessed
         assert response.closed
+
+
+class TestTextureSyncQueue:
+    def test_scheduling_defers_work_until_worker_runs(self, binding, monkeypatch):
+        tasks = []
+        ran = []
+        monkeypatch.setattr(
+            sync._EXECUTOR, "submit", lambda fn, *args: tasks.append((fn, args))
+        )
+        monkeypatch.setattr(
+            sync, "sync_binding_textures",
+            lambda item, profile: ran.append((item.pk, profile)),
+        )
+        profile = {"id": binding.mc_uuid}
+
+        assert sync.queue_binding_textures(binding, profile)
+        assert ran == []
+        fn, args = tasks.pop(0)
+        fn(*args)
+        assert ran == [(binding.pk, profile)]
+
+    def test_same_binding_is_not_queued_twice(self, binding, monkeypatch):
+        tasks = []
+        monkeypatch.setattr(
+            sync._EXECUTOR, "submit", lambda fn, *args: tasks.append((fn, args))
+        )
+        monkeypatch.setattr(sync, "sync_binding_textures", lambda *args: None)
+
+        assert sync.queue_binding_textures(binding, {})
+        assert not sync.queue_binding_textures(binding, {})
+        assert len(tasks) == 1
+        fn, args = tasks.pop(0)
+        fn(*args)
+
+    def test_pending_queue_capacity_is_bounded(self, binding, monkeypatch):
+        import threading
+        from types import SimpleNamespace
+
+        tasks = []
+        monkeypatch.setattr(sync, "_SLOTS", threading.BoundedSemaphore(1))
+        monkeypatch.setattr(
+            sync._EXECUTOR, "submit", lambda fn, *args: tasks.append((fn, args))
+        )
+        monkeypatch.setattr(sync, "sync_binding_textures", lambda *args: None)
+
+        assert sync.queue_binding_textures(binding, {})
+        assert not sync.queue_binding_textures(SimpleNamespace(pk=binding.pk + 1), {})
+        assert len(tasks) == 1
+        fn, args = tasks.pop(0)
+        fn(*args)
 
 
 # ---- 开关与拒绝路径 ----
@@ -263,8 +315,30 @@ class TestApproved:
         assert binding.mc_name == "NewName"
         assert resp.json()["name"] == "NewName"
 
+    def test_texture_sync_is_queued_without_blocking_response(
+        self, client, user, binding, monkeypatch
+    ):
+        enable()
+        queued = []
+        monkeypatch.setattr(
+            passthrough, "queue_binding_textures",
+            lambda item, profile: queued.append((item.pk, profile)),
+        )
+        profile = mojang_profile(binding.mc_uuid, "Notch", skin_hash="ab" * 32)
+        patch_upstream(monkeypatch, profile=profile)
+
+        resp = has_joined(client)
+
+        assert resp.status_code == 200
+        assert queued == [(binding.pk, profile)]
+        binding.refresh_from_db()
+        assert binding.skin_local_hash == ""
+        prop = resp.json()["properties"][0]
+        payload = json.loads(base64.b64decode(prop["value"]))
+        assert payload["textures"] == {}
+
     def test_texture_downloaded_and_resigned(self, client, user, binding,
-                                              monkeypatch):
+                                               monkeypatch):
         enable()
         patch_upstream(
             monkeypatch,
@@ -276,6 +350,9 @@ class TestApproved:
         expected_local = hashlib.sha256(PNG).hexdigest()
         assert binding.skin_local_hash == expected_local
         assert binding.skin_model == "slim"
+        # worker 完成后，下一次透传读取新绑定并返回本地纹理。
+        resp = has_joined(client, server_id="srv-2")
+        assert resp.status_code == 200
         # 签名纹理 URL 指向本站本地文件
         import urllib.parse
 
