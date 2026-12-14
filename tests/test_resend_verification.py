@@ -36,6 +36,18 @@ class TestResendVerification:
         assert resp.json()["code"] != 0
         assert "频繁" in resp.json()["message"]
 
+    def test_cooldown_claim_is_atomic(self, client, db, monkeypatch):
+        c = self._client(client)
+        monkeypatch.setattr("accounts.views.cache.add", lambda *args, **kwargs: False)
+
+        resp = c.post("/user/resend-verification")
+
+        assert resp.json()["code"] != 0
+        assert "频繁" in resp.json()["message"]
+        from django.core import mail
+
+        assert len(mail.outbox) == 0
+
     def test_dashboard_shows_banner_when_unverified(self, client, db):
         c = self._client(client)
         html = c.get("/user").content.decode()

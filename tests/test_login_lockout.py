@@ -28,6 +28,18 @@ def _login(client, password="password8", **extra):
 
 
 class TestLoginLockout:
+    def test_failure_counter_uses_atomic_add(self, client, user, monkeypatch):
+        """计数只依赖原子 add，禁止退回会丢失并发增量的 get→set。"""
+        from accounts import login_guard
+
+        def fail_set(*args, **kwargs):
+            raise AssertionError("登录计数不得使用非原子 set")
+
+        monkeypatch.setattr(login_guard.cache, "set", fail_set)
+        for _ in range(login_guard.LOCK_THRESHOLD):
+            login_guard.record_failure("7.7.7.7")
+        assert login_guard.is_hard_locked("7.7.7.7")
+
     def test_locked_after_threshold_failures(self, client, user):
         """无验证码站点连续失败达阈值后拒绝（含正确密码）。"""
         for _ in range(5):

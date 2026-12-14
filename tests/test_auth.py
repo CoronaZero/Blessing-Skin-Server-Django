@@ -270,6 +270,26 @@ class TestForgotReset:
         resp = client.post("/auth/forgot", {"email": "steve@x.com"})
         assert resp.json()["code"] == 2  # 原版 frequents-mail 返回 2
 
+    def test_forgot_cooldown_claim_is_atomic(self, client, existing_user):
+        """并发请求未抢到原子冷却标记时不得再发邮件。"""
+        with patch("accounts.views.cache.add", return_value=False):
+            resp = client.post("/auth/forgot", {"email": "steve@x.com"})
+        assert resp.json()["code"] == 2
+        assert len(mail.outbox) == 0
+
+    def test_reset_consume_uses_atomic_conditional_update(self, existing_user):
+        """核销必须以未使用且未过期为 UPDATE 条件，避免并发双用。"""
+        with patch("accounts.models.PasswordReset.objects.filter") as filter_mock:
+            filter_mock.return_value.update.return_value = 1
+            assert PasswordReset.consume(existing_user, "raw-token")
+
+        conditions = filter_mock.call_args.kwargs
+        assert conditions["user"] == existing_user
+        assert conditions["used_at__isnull"] is True
+        assert "expires_at__gte" in conditions
+        filter_mock.return_value.first.assert_not_called()
+        filter_mock.return_value.update.assert_called_once()
+
     def test_forgot_unknown_email_uniform(self, client, db):
         """未注册邮箱：响应与已发送一致（防枚举）。"""
         resp = client.post("/auth/forgot", {"email": "ghost@x.com"})

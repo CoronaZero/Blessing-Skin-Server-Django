@@ -186,17 +186,23 @@ class PasswordReset(models.Model):
 
     @classmethod
     def consume(cls, user: "User", token: str) -> bool:
-        """核销令牌：有效且未用未过期 → 标记并返回 True。"""
+        """以条件 UPDATE 原子核销；并发请求最多一个成功。"""
         token_hash = hashlib.sha256(token.encode()).hexdigest()
-        reset = cls.objects.filter(user=user, token_hash=token_hash).first()
-        if reset is None or reset.used_at is not None:
-            return False
-        if timezone.now() > reset.expires_at:
-            reset.delete()
-            return False
-        reset.used_at = timezone.now()
-        reset.save(update_fields=["used_at"])
-        return True
+        now = timezone.now()
+        updated = cls.objects.filter(
+            user=user,
+            token_hash=token_hash,
+            used_at__isnull=True,
+            expires_at__gte=now,
+        ).update(used_at=now)
+        if updated:
+            return True
+        # 过期且未使用的令牌顺手清理；已使用记录保留审计语义。
+        cls.objects.filter(
+            user=user, token_hash=token_hash,
+            used_at__isnull=True, expires_at__lt=now,
+        ).delete()
+        return False
 
     def is_expired(self) -> bool:
         return timezone.now() > self.expires_at

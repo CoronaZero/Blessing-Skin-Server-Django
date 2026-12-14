@@ -20,9 +20,18 @@ def _key(ip: str) -> str:
     return "login_fails:" + hashlib.sha256(ip.encode()).hexdigest()
 
 
+def _slot_key(ip: str, slot: int) -> str:
+    # 第 1 槽沿用原计数键，其余为固定槽位；只依赖各后端均原子的 add。
+    base = _key(ip)
+    return base if slot == 1 else f"{base}:{slot}"
+
+
 def is_hard_locked(ip: str) -> bool:
     """按失败计数硬锁定；用于没有交互验证码能力的认证通道。"""
-    return (cache.get(_key(ip), 0) or 0) >= LOCK_THRESHOLD
+    # 兼容升级前已经达阈值的旧计数键。
+    if (cache.get(_key(ip), 0) or 0) >= LOCK_THRESHOLD:
+        return True
+    return cache.get(_slot_key(ip, LOCK_THRESHOLD)) is not None
 
 
 def is_locked(ip: str) -> bool:
@@ -35,9 +44,17 @@ def is_locked(ip: str) -> bool:
 
 def record_failure(ip: str) -> None:
     """记一次失败（不存在用户与密码错误一并计数，防账号枚举探测）。"""
-    cache.set(_key(ip), (cache.get(_key(ip), 0) or 0) + 1, TTL_SECONDS)
+    keys = [_slot_key(ip, slot) for slot in range(1, LOCK_THRESHOLD + 1)]
+    for key in keys:
+        if cache.add(key, 1, TTL_SECONDS):
+            break
+    # 每次失败都刷新整个计数窗口，保持原有滑动 TTL 语义。
+    for key in keys:
+        cache.touch(key, TTL_SECONDS)
 
 
 def clear(ip: str) -> None:
     """登录成功清零。"""
-    cache.delete(_key(ip))
+    cache.delete_many([
+        _slot_key(ip, slot) for slot in range(1, LOCK_THRESHOLD + 1)
+    ])

@@ -306,17 +306,23 @@ def forgot_submit(request):
 
     user = User.objects.filter(email=email).first()
     if user is not None:
-        reset = PasswordReset.issue(user)
-        site_name = Option.objects.get_value("site_name") or "Blessing Skin"
-        link = f"{_base_url(request)}{reverse('accounts:reset_page')}"
-        link = f"{link}?uid={user.uid}&token={reset.token}"
-        send_templated_mail(
-            template_name="mail/reset_password.html",
-            subject_prefix=f"【{site_name}】重置你的密码",
-            recipient_list=[email],
-            context={"link": link},
-        )
-        cache.set(mail_key, 1, 180)  # 180s 冷却（对照原版 rate limit）
+        if not cache.add(mail_key, 1, 180):
+            return json_response("邮件发送过于频繁，请稍后再试", SPECIAL)
+        try:
+            reset = PasswordReset.issue(user)
+            site_name = Option.objects.get_value("site_name") or "Blessing Skin"
+            link = f"{_base_url(request)}{reverse('accounts:reset_page')}"
+            link = f"{link}?uid={user.uid}&token={reset.token}"
+            send_templated_mail(
+                template_name="mail/reset_password.html",
+                subject_prefix=f"【{site_name}】重置你的密码",
+                recipient_list=[email],
+                context={"link": link},
+            )
+        except Exception:
+            # 发送失败允许立即重试；只有成功取得冷却标记的请求会进入这里。
+            cache.delete(mail_key)
+            raise
 
     # 防枚举：无论邮箱是否存在，响应一致
     return json_response("如果该邮箱已注册，重置邮件已发送", SUCCESS)
@@ -736,8 +742,13 @@ def resend_verification(request):
     cooldown_key = "resend_vf:" + str(user.uid)
     if cache.get(cooldown_key):
         return json_response("发送过于频繁，请 1 分钟后再试")
-    _send_verification_mail(user)
-    cache.set(cooldown_key, 1, 60)
+    if not cache.add(cooldown_key, 1, 60):
+        return json_response("发送过于频繁，请 1 分钟后再试")
+    try:
+        _send_verification_mail(user)
+    except Exception:
+        cache.delete(cooldown_key)
+        raise
     return json_response("验证邮件已发送，请查收（含垃圾箱）", SUCCESS)
 
 
