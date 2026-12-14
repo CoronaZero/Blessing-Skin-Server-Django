@@ -321,10 +321,11 @@ def mojang_binding_unbind(request, bid: int):
 _VIRTUAL_OPTION_KEYS = {"sign_score_from", "sign_score_to"}
 
 
-def _sign_score_parts() -> tuple[str, str]:
+def _sign_score_parts(raw: str | None = None) -> tuple[str, str]:
     """从 sign_score 选项拆出 (下限, 上限) 文本（缺省对齐原版 10,100）。"""
-    raw = (Option.objects.get_value("sign_score") or "10,100").strip()
-    lo, _, hi = raw.partition(",")
+    if raw is None:
+        raw = Option.objects.get_value("sign_score")
+    lo, _, hi = (raw or "10,100").strip().partition(",")
     return lo.strip() or "10", hi.strip() or "100"
 
 
@@ -336,21 +337,40 @@ def options_page(request, section: str = "general"):
 
     if section not in {s[0] for s in OPTION_SECTIONS}:
         section = "general"
+    section_groups = [group for group in OPTION_REGISTRY if group.section == section]
+    option_names = {
+        f.key
+        for group in section_groups
+        for f in group.fields
+        if f.key not in _VIRTUAL_OPTION_KEYS
+    }
+    if any(
+        f.key in _VIRTUAL_OPTION_KEYS
+        for group in section_groups
+        for f in group.fields
+    ):
+        option_names.add("sign_score")
+    stored_values = Option.objects.get_many(option_names)
+
     groups = []
-    for group in OPTION_REGISTRY:
-        if group.section != section:
-            continue
-        values = {f.key: Option.objects.get_value(f.key, "") for f in group.fields}
+    for group in section_groups:
+        values = {f.key: stored_values.get(f.key, "") for f in group.fields}
         if any(f.key in _VIRTUAL_OPTION_KEYS for f in group.fields):
-            values["sign_score_from"], values["sign_score_to"] = _sign_score_parts()
+            values["sign_score_from"], values["sign_score_to"] = _sign_score_parts(
+                stored_values.get("sign_score", "")
+            )
         groups.append({"group": group, "values": values})
+
+    # 只有协议页展示密钥状态；公钥与位数共用一次私钥解析。
+    key_pem = stored_values.get("ygg_private_key", "") if section == "yggdrasil" else ""
+    public_key, key_bits = _key_details(key_pem)
     ctx = _panel_ctx(request, "options")
     ctx.update({
         "option_groups": groups,
         "sections": OPTION_SECTIONS,
         "current_section": section,
-        "ygg_public_key": _derive_public_key(),
-        "ygg_key_bits": _ygg_key_bits(),
+        "ygg_public_key": public_key,
+        "ygg_key_bits": key_bits,
     })
     return render(request, "panel/options.html", ctx)
 
@@ -407,36 +427,35 @@ def options_save(request):
     return json_response(f"已保存 {updated} 项", SUCCESS)
 
 
-def _derive_public_key(pem: str = "") -> str:
-    """从 PEM 私钥派生公钥；不传则读当前 option。无效返回空串。"""
+def _key_details(pem: str = "") -> tuple[str, int]:
+    """一次解析私钥并返回 (公钥 PEM, 位数)；未配置或无效时返回空状态。"""
+    pem = (pem or "").strip()
     if not pem:
-        pem = (Option.objects.get_value("ygg_private_key") or "").strip()
-    if not pem:
-        return ""
+        return "", 0
     try:
         from cryptography.hazmat.primitives import serialization
 
         key = serialization.load_pem_private_key(pem.encode(), password=None)
-        return key.public_key().public_bytes(
+        public_key = key.public_key().public_bytes(
             serialization.Encoding.PEM,
             serialization.PublicFormat.SubjectPublicKeyInfo,
         ).decode()
+        return public_key, int(getattr(key, "key_size", 0))
     except (ValueError, TypeError):
-        return ""
+        return "", 0
+
+
+def _derive_public_key(pem: str = "") -> str:
+    """从 PEM 私钥派生公钥；不传则读当前 option。无效返回空串。"""
+    if not pem:
+        pem = Option.objects.get_value("ygg_private_key") or ""
+    return _key_details(pem)[0]
 
 
 def _ygg_key_bits() -> int:
     """当前私钥位数（未配置/无效返回 0，用于面板状态提示）。"""
-    pem = (Option.objects.get_value("ygg_private_key") or "").strip()
-    if not pem:
-        return 0
-    try:
-        from cryptography.hazmat.primitives import serialization
-
-        key = serialization.load_pem_private_key(pem.encode(), password=None)
-        return int(getattr(key, "key_size", 0))
-    except (ValueError, TypeError):
-        return 0
+    pem = Option.objects.get_value("ygg_private_key") or ""
+    return _key_details(pem)[1]
 
 
 # ---- 广播（仅超管）----

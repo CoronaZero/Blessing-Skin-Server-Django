@@ -386,6 +386,35 @@ class TestProfileQueries:
         assert data["name"] == "Steve"
         assert data["id"] == player.uuid
 
+    def test_signed_profile_parses_private_key_once(self, seeded, monkeypatch):
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from django.test import RequestFactory
+
+        from options.models import Option
+        from yggdrasil.views import _profile_payload
+
+        _, player = seeded
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        ).decode()
+        Option.objects.set("ygg_private_key", pem)
+        original = serialization.load_pem_private_key
+        calls = 0
+
+        def counted_load(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(serialization, "load_pem_private_key", counted_load)
+        payload = _profile_payload(RequestFactory().get("/"), player, signed=True)
+        assert calls == 1
+        assert all("signature" in prop for prop in payload["properties"])
+
     def test_profile_204_for_unknown(self, client, seeded):
         resp = client.get(BASE + "/sessionserver/session/minecraft/profile/" + "f" * 32)
         assert resp.status_code == 204

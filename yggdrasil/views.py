@@ -670,9 +670,11 @@ def _profile_payload(request, player: Player, signed: bool) -> dict:
         },
     ]
     if signed:
-        # 原版 L112-121：给每个 property 签名（客户端/Minecraft 逐个验证）
+        # 原版 L112-121：给每个 property 签名（客户端/Minecraft 逐个验证）；
+        # 同一响应复用一次私钥解析结果，避免 RSA PEM 重复解码。
+        key = _load_signing_key()
         for prop in properties:
-            prop["signature"] = _sign_textures(prop["value"])
+            prop["signature"] = _sign_textures(prop["value"], key=key)
 
     return {
         "id": player.uuid,
@@ -681,21 +683,31 @@ def _profile_payload(request, player: Player, signed: bool) -> dict:
     }
 
 
-def _sign_textures(value_b64: str) -> str:
-    """RSA-SHA1 签名（规范 L187 SHA1withRSA；原版 openssl_sign 默认 SHA1）。
-
-    原版私钥无效时抛 IllegalArgumentException；此处抛 ValueError
-    由调用方转为 400（保证签名返回的 properties 必带有效签名）。
-    """
+def _load_signing_key():
+    """确保并加载当前 Yggdrasil RSA 私钥；无效时由 cryptography 抛 ValueError。"""
     _ensure_signing_key()
     pem = (Option.objects.get_value("ygg_private_key") or "").strip()
     if not pem:
         raise ValueError("缺少 Yggdrasil 签名私钥")
 
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import serialization
+
+    return serialization.load_pem_private_key(pem.encode(), password=None)
+
+
+def _sign_textures(value_b64: str, key=None) -> str:
+    """RSA-SHA1 签名（规范 L187 SHA1withRSA；原版 openssl_sign 默认 SHA1）。
+
+    原版私钥无效时抛 IllegalArgumentException；此处抛 ValueError
+    由调用方转为 400（保证签名返回的 properties 必带有效签名）。
+    同一响应可传入已加载 key；单独调用时保持原有自动加载语义。
+    """
+    if key is None:
+        key = _load_signing_key()
+
+    from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import padding
 
-    key = serialization.load_pem_private_key(pem.encode(), password=None)
     signature = key.sign(
         value_b64.encode(), padding.PKCS1v15(), hashes.SHA1()
     )

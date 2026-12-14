@@ -116,6 +116,14 @@ class TestOption:
         assert Option.objects.get_value("no_such_key", "fallback") == "fallback"
         assert Option.objects.get_value("no_such_key") is None
 
+    def test_get_many_uses_single_query(self, db, django_assert_num_queries):
+        Option.objects.bulk_set({"a": "1", "b": "2"})
+        with django_assert_num_queries(0):
+            assert Option.objects.get_many([]) == {}
+        with django_assert_num_queries(1):
+            values = Option.objects.get_many(["a", "b", "missing", "a"])
+        assert values == {"a": "1", "b": "2"}
+
     def test_overwrite_existing(self, db):
         Option.objects.set("k", "v1")
         Option.objects.set("k", "v2")

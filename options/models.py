@@ -18,6 +18,15 @@ class OptionManager(models.Manager):
         for name, value in mapping.items():
             self.set(name, value)
 
+    def get_many(self, names) -> dict[str, str]:
+        """一次查询读取多个选项；不存在的键不出现在结果中。"""
+        unique_names = set(names)
+        if not unique_names:
+            return {}
+        return dict(
+            self.filter(name__in=unique_names).values_list("name", "value")
+        )
+
     def get_value(self, name: str, default=None):
         """读取；不存在返回 default。对照原版 option('k', default)。"""
         try:

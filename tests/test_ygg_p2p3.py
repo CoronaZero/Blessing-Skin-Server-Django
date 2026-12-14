@@ -447,6 +447,74 @@ class TestP2PanelKeyManagement:
         assert "2048 位" in html
         assert "重新生成 4096 位密钥对" in html
 
+    def test_options_page_uses_bulk_option_lookup(self, db, monkeypatch):
+        from django.test import RequestFactory
+
+        from options.models import Option
+        from panel.views import options_page
+
+        user = User.objects.create_user(
+            email="sp@x.com", nickname="sp", password="password8",
+            permission=User.Permission.SUPER_ADMIN, verified=True,
+        )
+        request = RequestFactory().get("/admin/options/yggdrasil")
+        request.user = user
+        original = Option.objects.get_value
+        names = []
+
+        def tracked_get_value(name, default=None):
+            names.append(name)
+            return original(name, default)
+
+        monkeypatch.setattr(Option.objects, "get_value", tracked_get_value)
+        resp = options_page(request, "yggdrasil")
+        assert resp.status_code == 200
+        # 页内字段统一走 get_many；公共布局及其上下文处理器只读取站点名。
+        assert names
+        assert set(names) == {"site_name"}
+
+    def test_options_page_parses_private_key_once(self, client, db, monkeypatch):
+        from cryptography.hazmat.primitives import serialization
+
+        from options.models import Option
+
+        c = self._super_client(client)
+        Option.objects.set("ygg_private_key", self._pem())
+        original = serialization.load_pem_private_key
+        calls = 0
+
+        def counted_load(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(serialization, "load_pem_private_key", counted_load)
+        resp = c.get("/admin/options/yggdrasil")
+        assert resp.status_code == 200
+        assert calls == 1
+
+    def test_non_yggdrasil_options_page_skips_private_key(
+        self, client, db, monkeypatch
+    ):
+        from cryptography.hazmat.primitives import serialization
+
+        from options.models import Option
+
+        c = self._super_client(client)
+        Option.objects.set("ygg_private_key", self._pem())
+        original = serialization.load_pem_private_key
+        calls = 0
+
+        def counted_load(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(serialization, "load_pem_private_key", counted_load)
+        resp = c.get("/admin/options/general")
+        assert resp.status_code == 200
+        assert calls == 0
+
     def test_options_page_does_not_echo_private_key(self, client, db):
         """私钥不再明文回显进页面（XSS/浏览器缓存泄露面），占位提示已配置。"""
         from options.models import Option
