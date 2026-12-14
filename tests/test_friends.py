@@ -1,9 +1,12 @@
 """Minecraft 好友系统协议端点测试。"""
 
 import json
+from unittest.mock import patch
 
 import pytest
+from django.db import connection
 from django.test import Client, RequestFactory
+from django.test.utils import CaptureQueriesContext
 
 from accounts.models import User
 from options.models import Option
@@ -77,6 +80,28 @@ class TestFriendsAuth:
         data = resp.json()
         assert data["error"] == "UNAUTHORIZED"
         assert "path" in data and "errorMessage" in data
+
+    def test_dispatch_authenticates_once_per_request(self, client, alice, bob):
+        """组合入口分派 GET/PUT 时不得重复查询同一 Bearer 身份。"""
+        tokens = auth(client)
+        from yggdrasil import minecraftservices as msvc
+
+        with patch(
+            "yggdrasil.minecraftservices.get_bearer_user",
+            wraps=msvc.get_bearer_user,
+        ) as bearer:
+            get_resp = api(
+                client, "get", MS + "/friends", token=tokens["accessToken"]
+            )
+            put_resp = api(
+                client, "put", MS + "/friends",
+                {"name": "Bob", "updateType": "ADD"},
+                token=tokens["accessToken"],
+            )
+
+        assert get_resp.status_code == 200
+        assert put_resp.status_code == 200
+        assert bearer.call_count == 2
 
 
 # ---- GET /friends 快照 ----
@@ -275,6 +300,41 @@ class TestPresence:
         resp = api(client, "post", MS + "/presence", {"status": "HACKING"},
                    token=tokens["accessToken"])
         assert resp.status_code == 400
+
+    def test_queries_do_not_grow_with_friend_count(
+        self, client, alice, bob
+    ):
+        """好友增多只扩大结果集，不应产生逐好友 SQL 查询。"""
+        _ua, pa = alice
+        _ub, pb = bob
+        Friendship.objects.create(requester=pa, addressee=pb)
+        Friendship.objects.create(requester=pb, addressee=pa)
+        tokens = auth(client)
+
+        def update_and_count():
+            with CaptureQueriesContext(connection) as captured:
+                resp = api(
+                    client, "post", MS + "/presence",
+                    {"status": "ONLINE"}, token=tokens["accessToken"],
+                )
+            assert resp.status_code == 200
+            return len(captured)
+
+        update_and_count()  # 预热各请求共有的缓存路径
+        baseline = update_and_count()
+        for index in range(3):
+            user = User.objects.create_user(
+                email=f"friend{index}@x.com",
+                nickname=f"friend{index}",
+                password="password8",
+                verified=True,
+            )
+            player = Player.objects.create(uid=user, name=f"Friend{index}")
+            Friendship.objects.create(requester=pa, addressee=player)
+            Friendship.objects.create(requester=player, addressee=pa)
+
+        expanded = update_and_count()
+        assert expanded <= baseline, (baseline, expanded)
 
 
 # ---- attributes 与开关 ----

@@ -130,12 +130,18 @@ def _friend_dto(player: Player) -> dict:
     return {"profileId": _uuid_key(player), "name": player.name}
 
 
-def _friends_snapshot(player: Player) -> dict:
-    """三集合快照（规范 §4.1）：friends / incomingRequests / outgoingRequests。"""
+def _friendship_maps(player: Player) -> tuple[dict, dict]:
+    """一次查询分别取得我发出的与我收到的好友关系。"""
     sent = Friendship.objects.filter(requester=player).select_related("addressee")
     received = Friendship.objects.filter(addressee=player).select_related("requester")
     sent_map = {f.addressee_id: f.addressee for f in sent}
     received_map = {f.requester_id: f.requester for f in received}
+    return sent_map, received_map
+
+
+def _friends_snapshot(player: Player) -> dict:
+    """三集合快照（规范 §4.1）：friends / incomingRequests / outgoingRequests。"""
+    sent_map, received_map = _friendship_maps(player)
 
     friends = [
         _friend_dto(other)
@@ -167,8 +173,8 @@ def friends_endpoint(request):
     if limited := _rate_limited(player):
         return limited
     if request.method == "PUT":
-        return friends_update(request)
-    return friends_list(request)
+        return _friends_update_response(request, player)
+    return _friends_list_response(request, player)
 
 
 @csrf_exempt
@@ -178,7 +184,10 @@ def friends_list(request):
     user, _row, player = _auth(request)
     if user is None:
         return player  # error_response
+    return _friends_list_response(request, player)
 
+
+def _friends_list_response(request, player: Player) -> HttpResponse:
     snapshot = _friends_snapshot(player)
     body = json.dumps(snapshot)
     etag = f'"{hashlib.sha1(body.encode()).hexdigest()}"'
@@ -205,7 +214,10 @@ def friends_update(request):
     user, _row, player = _auth(request)
     if user is None:
         return player
+    return _friends_update_response(request, player)
 
+
+def _friends_update_response(request, player: Player) -> HttpResponse:
     try:
         payload = json.loads(request.body or b"{}")
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -254,10 +266,6 @@ def _presence_key(player: Player) -> str:
     return PRESENCE_CACHE_PREFIX + _uuid_key(player)
 
 
-def _get_presence(player: Player) -> dict:
-    return cache.get(_presence_key(player)) or {}
-
-
 @csrf_exempt
 @require_POST
 def presence_update(request):
@@ -291,14 +299,16 @@ def presence_update(request):
         PRESENCE_TTL,
     )
 
-    # 仅好友可见（隐私边界，规范 §7.4）
-    snapshot = _friends_snapshot(player)
+    # 仅好友可见（隐私边界，规范 §7.4）；复用关系查询并批量读取缓存。
+    sent_map, received_map = _friendship_maps(player)
+    friends = [
+        other for pid, other in sent_map.items()
+        if pid in received_map
+    ]
+    presence_by_key = cache.get_many([_presence_key(other) for other in friends])
     entries = []
-    for friend in snapshot["friends"]:
-        other = Player.objects.filter(uuid=friend["profileId"]).first()
-        if other is None:
-            continue
-        entry = _get_presence(other)
+    for other in friends:
+        entry = presence_by_key.get(_presence_key(other)) or {}
         if not entry:
             continue
         entries.append({
