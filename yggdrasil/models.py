@@ -73,6 +73,8 @@ class YggdrasilLog(models.Model):
         verbose_name = "Yggdrasil 日志"
         verbose_name_plural = verbose_name
         ordering = ["-time", "-id"]
+        # 惰性 retention 清理按 time 范围删除，列表也按 time 倒序分页。
+        indexes = [models.Index(fields=["time"])]
 
     def __str__(self):
         return f"{self.action} @ {self.time}"

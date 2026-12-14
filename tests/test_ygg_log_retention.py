@@ -30,6 +30,11 @@ def _seed_log(days_ago: float) -> YggdrasilLog:
 
 
 class TestRetentionCleanup:
+    def test_cleanup_time_index_declared(self):
+        """按 time 范围删除及倒序分页均需索引，避免日志增长后全表扫描。"""
+        indexes = [tuple(index.fields) for index in YggdrasilLog._meta.indexes]
+        assert ("time",) in indexes
+
     def test_cleanup_removes_expired_keeps_fresh(self, super_client):
         """保留 30 天：31 天前的被清、29 天前的保留（惰性：面板页访问触发）。"""
         from options.models import Option

@@ -47,9 +47,12 @@ class TextureStorage:
 
     def read(self, hash_value: str) -> bytes:
         self._check(hash_value)
-        if not self.storage.exists(hash_value):
-            raise TextureFileNotFoundError(hash_value)
-        return self.storage.open(hash_value, "rb").read()
+        try:
+            # 直接打开一次，避免 exists() + open() 对每个响应重复查找文件。
+            with self.storage.open(hash_value, "rb") as source:
+                return source.read()
+        except FileNotFoundError as exc:
+            raise TextureFileNotFoundError(hash_value) from exc
 
     def delete(self, hash_value: str) -> None:
         self._check(hash_value)

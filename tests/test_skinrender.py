@@ -43,6 +43,22 @@ class TestSkinPortrait:
         assert img.width > img.height  # 双视角 + padding
         assert img.height > 50  # ratio 4 → 非小图
 
+    def test_front_back_decode_source_once(self, monkeypatch):
+        import textures.skinrender as skinrender
+
+        original = skinrender.open_image_capped
+        calls = 0
+
+        def counted_open(data):
+            nonlocal calls
+            calls += 1
+            return original(data)
+
+        monkeypatch.setattr(skinrender, "open_image_capped", counted_open)
+        out = render_skin_portrait(skin_bytes(), ratio=4)
+        assert Image.open(io.BytesIO(out)).format == "PNG"
+        assert calls == 1
+
     def test_portrait_has_colored_pixels(self):
         """真实形态皮肤渲染后输出应含不透明彩色像素。"""
         out = render_skin_portrait(real_skin_bytes(), ratio=4)

@@ -72,7 +72,11 @@ class SkinRenderer:
         self.vR = vertical_rotation
 
     def render(self, skin_bytes: bytes, is_alex: bool) -> Image.Image:
-        skin = open_image_capped(skin_bytes).convert("RGBA")
+        return self._render_image(open_image_capped(skin_bytes), is_alex)
+
+    def _render_image(self, skin: Image.Image, is_alex: bool) -> Image.Image:
+        """渲染已解码皮肤；调用方须为每个视角提供独立图像（流程会修改图层）。"""
+        skin = skin.convert("RGBA")
         if skin.width > 256:  # 防 HD 皮肤内存放大异常
             new_h = int(skin.height / (skin.width / 256))
             skin = skin.resize((256, new_h), Image.LANCZOS)
@@ -492,8 +496,10 @@ def render_skin_portrait(skin_bytes: bytes, ratio: int = 12,
                          is_alex: bool = False) -> bytes:
     """正面+背面双视角立绘（对照 Minecraft::renderSkin）。"""
     vp, hp, ip = 15, 30, 15
-    front = SkinRenderer(ratio, False, -45).render(skin_bytes, is_alex)
-    back = SkinRenderer(ratio, False, 135).render(skin_bytes, is_alex)
+    # 两个视角共享一次 PNG 解码；各自持有图像，避免清背景/合层互相污染。
+    skin = open_image_capped(skin_bytes)
+    front = SkinRenderer(ratio, False, -45)._render_image(skin.copy(), is_alex)
+    back = SkinRenderer(ratio, False, 135)._render_image(skin, is_alex)
     w, h = front.size
     canvas = Image.new("RGBA", ((hp + w + ip) * 2, vp * 2 + h), (0, 0, 0, 0))
     canvas.alpha_composite(back, (hp, vp))

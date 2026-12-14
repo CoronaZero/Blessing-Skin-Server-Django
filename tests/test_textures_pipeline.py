@@ -128,6 +128,17 @@ class TestStorage:
         data = texture_storage.read(digest)
         assert data == VALID_SKIN_64_32
 
+    def test_read_does_not_probe_exists(self, monkeypatch):
+        """读取直接打开文件，避免每个纹理/头像请求重复文件系统查找。"""
+        digest = "b" * 64
+        texture_storage.save_bytes(digest, VALID_SKIN_64_32)
+        monkeypatch.setattr(
+            texture_storage.storage,
+            "exists",
+            lambda _name: pytest.fail("read() 不应先调用 exists()"),
+        )
+        assert texture_storage.read(digest) == VALID_SKIN_64_32
+
     def test_delete(self):
         digest = "c" * 64
         texture_storage.save_bytes(digest, VALID_SKIN_64_32)
