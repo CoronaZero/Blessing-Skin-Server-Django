@@ -101,6 +101,14 @@ class WorkerLock(models.Model):
         return rows > 0
 
     @classmethod
+    def heartbeat(cls, holder: str, ttl_seconds: int) -> bool:
+        """仅当前持有者可续约；返回 False 表示锁已丢失。"""
+        rows = cls.objects.filter(id=1, holder=holder).update(
+            locked_until=timezone.now() + timezone.timedelta(seconds=ttl_seconds)
+        )
+        return rows > 0
+
+    @classmethod
     def release(cls, holder: str) -> None:
         cls.objects.filter(id=1, holder=holder).update(
             holder="", locked_until=None

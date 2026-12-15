@@ -12,6 +12,7 @@ import random
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 from options.models import Option
 
@@ -222,10 +223,58 @@ def urlsplit_host(site: str) -> str:
 # ---- 后台线程循环 ----
 
 
-def _worker_loop() -> None:
-    """循环认领 queued 项逐件处理，件间睡眠可配间隔；无任务或抢不到锁则退出。
+def _heartbeat_loop(
+    holder: str,
+    ttl_seconds: int,
+    stop: threading.Event,
+    lost: threading.Event,
+) -> None:
+    """在单件拉取及件间等待期间续约；失败时通知主循环停止后续任务。"""
+    from django.db import close_old_connections
 
-    下次入队/审核通过时会由 ensure_worker() 重新唤起。
+    try:
+        # 先等待再续约：锁刚获得，且避免快速同步测试跨线程访问 SQLite。
+        while not stop.wait(max(1, ttl_seconds / 3)):
+            try:
+                renewed = WorkerLock.heartbeat(holder, ttl_seconds)
+            except Exception:  # noqa: BLE001 - 续约异常按锁丢失保守处理
+                lost.set()
+                logging.getLogger("teximport").exception("import worker lock heartbeat failed")
+                return
+            if not renewed:
+                lost.set()
+                return
+    finally:
+        close_old_connections()
+
+
+@contextmanager
+def _lock_heartbeat(holder: str, ttl_seconds: int):
+    """持有锁期间运行心跳，退出时先停线程再释放，避免释放后续约。"""
+    stop = threading.Event()
+    lost = threading.Event()
+    thread = threading.Thread(
+        target=_heartbeat_loop,
+        args=(holder, ttl_seconds, stop, lost),
+        daemon=True,
+        name="teximport-lock-heartbeat",
+    )
+    started = False
+    try:
+        thread.start()
+        started = True
+        yield lost
+    finally:
+        stop.set()
+        if started:
+            thread.join()
+        WorkerLock.release(holder)
+
+
+def _worker_loop() -> None:
+    """循环认领 queued 项逐件处理，件间睡眠可配间隔。
+
+    无任务或锁丢失时退出，抢不到锁时等待重试；下次入队/审核通过时重新唤起。
     """
     global _thread_running
     holder = uuid.uuid4().hex
@@ -233,11 +282,14 @@ def _worker_loop() -> None:
         while True:
             if not _enabled():
                 return
-            # 以「间隔×2」为锁 TTL 抢占（处理期间单件远小于该窗口）
-            if not WorkerLock.acquire(holder, ttl_seconds=interval_seconds() * 2 + 120):
+            # TTL 用于崩溃自愈；正常执行期间由心跳持续续约。
+            ttl_seconds = interval_seconds() * 2 + 120
+            if not WorkerLock.acquire(holder, ttl_seconds=ttl_seconds):
                 time.sleep(max(1, interval_seconds()))
                 continue
-            try:
+            with _lock_heartbeat(holder, ttl_seconds) as lost:
+                if lost.is_set():
+                    return
                 item = ImportRequest.objects.filter(
                     status=ImportRequest.Status.QUEUED
                 ).order_by("id").values_list("id", flat=True).first()
@@ -247,12 +299,15 @@ def _worker_loop() -> None:
                     process_one(item)
                 finally:
                     # 拉取间隔（礼貌爬取）：件间等待，放在锁内串行执行
-                    time.sleep(max(0, interval_seconds()))
-            finally:
-                WorkerLock.release(holder)
+                    if not lost.is_set():
+                        time.sleep(max(0, interval_seconds()))
+            # 心跳停止并 join 后再检查，锁丢失后不得认领后续任务。
+            if lost.is_set():
+                logging.getLogger("teximport").warning(
+                    "import worker lock lost; stop before the next item"
+                )
+                return
     except Exception:  # noqa: BLE001 - 后台线程绝不能向上抛
-        import logging
-
         logging.getLogger("teximport").exception("import worker crashed")
     finally:
         with _worker_lock:

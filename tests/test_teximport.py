@@ -492,6 +492,18 @@ class TestWorkerLock:
         WorkerLock.acquire("A", -10)  # TTL 已过期
         assert WorkerLock.acquire("B", 60)
 
+    def test_heartbeat_extends_only_current_holder(self):
+        WorkerLock.acquire("A", 60)
+        before = WorkerLock.objects.get(id=1).locked_until
+        assert WorkerLock.heartbeat("A", 120)
+        after = WorkerLock.objects.get(id=1).locked_until
+        assert after > before
+
+        assert not WorkerLock.heartbeat("X", 180)
+        row = WorkerLock.objects.get(id=1)
+        assert row.holder == "A"
+        assert row.locked_until == after
+
 
 # ---- worker 循环与线程（SQLite 内存库不支持跨线程连接，循环同步测）----
 
@@ -514,6 +526,88 @@ class TestWorkerLoop:
         item.refresh_from_db()
         assert item.status == ImportRequest.Status.DONE
         assert Notification.objects.filter(title="纹理导入成功").exists()
+
+    def test_loop_heartbeats_during_item(self, user, monkeypatch):
+        import threading
+        from contextlib import contextmanager
+
+        from teximport import worker as w
+
+        enable_import(import_interval_seconds=1)
+        item = _queued_item(user)
+        events = []
+
+        @contextmanager
+        def fake_heartbeat(holder, ttl_seconds):
+            events.append(("start", holder, ttl_seconds))
+            try:
+                yield threading.Event()
+            finally:
+                events.append(("stop", holder))
+                WorkerLock.release(holder)
+
+        def finish(request_id):
+            events.append(("process", request_id))
+            ImportRequest.objects.filter(id=request_id).update(
+                status=ImportRequest.Status.DONE
+            )
+
+        monkeypatch.setattr(w, "_lock_heartbeat", fake_heartbeat)
+        monkeypatch.setattr(w, "process_one", finish)
+        monkeypatch.setattr(w.time, "sleep", lambda _seconds: None)
+        w._worker_loop()
+
+        assert events[0][0] == "start"
+        assert ("process", item.id) in events
+        assert events[-1][0] == "stop"
+
+    def test_heartbeat_loop_marks_lock_loss(self, monkeypatch):
+        import threading
+        from unittest.mock import Mock
+
+        from teximport import worker as w
+
+        stop = Mock()
+        stop.wait.return_value = False
+        lost = threading.Event()
+        monkeypatch.setattr(w.WorkerLock, "heartbeat", lambda holder, ttl: False)
+        w._heartbeat_loop("A", 60, stop, lost)
+        assert lost.is_set()
+
+    def test_loop_stops_after_lock_loss(self, user, monkeypatch):
+        import threading
+        from contextlib import contextmanager
+
+        from teximport import worker as w
+
+        enable_import(import_interval_seconds=1)
+        first = _queued_item(user)
+        second = _queued_item(user, url="https://s.com/skinlib/show/43")
+        lost = threading.Event()
+        processed = []
+
+        @contextmanager
+        def fake_heartbeat(holder, _ttl_seconds):
+            try:
+                yield lost
+            finally:
+                WorkerLock.release(holder)
+
+        def finish(request_id):
+            processed.append(request_id)
+            ImportRequest.objects.filter(id=request_id).update(
+                status=ImportRequest.Status.DONE
+            )
+            lost.set()
+
+        monkeypatch.setattr(w, "_lock_heartbeat", fake_heartbeat)
+        monkeypatch.setattr(w, "process_one", finish)
+        monkeypatch.setattr(w.time, "sleep", lambda _seconds: None)
+        w._worker_loop()
+
+        assert processed == [first.id]
+        second.refresh_from_db()
+        assert second.status == ImportRequest.Status.QUEUED
 
     def test_loop_skips_when_disabled(self, user, monkeypatch):
         monkeypatch.setattr(
